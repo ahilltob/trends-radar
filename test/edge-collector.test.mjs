@@ -99,3 +99,32 @@ test('enabled X poll records only verified trend feeds and directory data', asyn
   assert.equal(result.status,200);
   assert.deepEqual(calls,['/2/trends/locations','/2/trends/by/woeid/12345']);
 });
+
+test('X direct observations survive a partial rate limit and keep the retry time', async () => {
+  const trendPaths = [], completions = [];
+  const fetchImpl = async (url,init) => {
+    if (url.hostname === 'api.x.com') {
+      if (url.pathname.endsWith('/locations') || url.pathname.endsWith('/available.json')) return new Response('',{status:404});
+      trendPaths.push(url.pathname);
+      if (url.pathname.endsWith('/23424775')) return Response.json({data:[{trend_name:'Observed in Canada'}]});
+      return new Response('',{status:429,headers:{'retry-after':'120'}});
+    }
+    if (url.pathname.endsWith('/claim_trends_radar_poll')) return Response.json(bucket);
+    completions.push(JSON.parse(init.body));
+    return new Response(null,{status:204});
+  };
+  const result = await handleCollection(request('x'),{...env,X_PAID_COLLECTION_ENABLED:'true',X_BEARER_TOKEN:'fixture'},fetchImpl);
+  const report = await result.json();
+  assert.equal(report.ok,1);
+  assert.equal(report.skipped,22);
+  assert.match(report.error,/rate limit/i);
+  assert.ok(Date.parse(report.retryAt) > Date.now());
+  const [directory,feed] = completions[0].p_events;
+  assert.equal(directory.method,'feed-response');
+  assert.equal(directory.complete,false);
+  assert.deepEqual(directory.locations.map(place=>place.id),['x-ca']);
+  assert.equal(feed.rows[0].title,'Observed in Canada');
+  assert.ok(Date.parse(feed.time) <= Date.parse(directory.time));
+  assert.equal(trendPaths.filter(path=>path.endsWith('/23424775')).length,1);
+  assert.ok(trendPaths.length <= 3);
+});

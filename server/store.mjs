@@ -73,6 +73,8 @@ export class RadarStore {
     const { source, time, locationId } = event;
     if (event.type === 'directory') {
       this.directoryCheckedAt = time;
+      this.directoryComplete = event.complete !== false;
+      this.directoryMethod = event.method || null;
       this.currentXLocations = event.locations;
       // Older journals resolved only cities even when the upstream list included countries.
       this.directoryIncludesCountries = event.includesCountries === true || event.locations.some(item => item.kind === 'country');

@@ -36,7 +36,7 @@ To diagnose an empty results table, open **Edge Functions → radar-collect → 
 
 ## Enable X when ready
 
-In **Edge Functions → Secrets**, set `X_BEARER_TOKEN` and `X_PAID_COLLECTION_ENABLED=true` after setting the spending limit for your X developer app. Re-run the start call with the second argument `true` to enable hourly X polls. Each X poll obtains the dedicated location list before collecting country and city trends. The scheduled collector only requests trend lists and the location directory. Example posts stay behind the app's explicit click action.
+In **Edge Functions → Secrets**, set `X_BEARER_TOKEN` and `X_PAID_COLLECTION_ENABLED=true` after setting the spending limit for your X developer app. Re-run the start call with the second argument `true` to enable hourly X polls. Each poll checks the live location directory. If both directory versions are unavailable, it checks the previously documented WOEIDs for the 23 requested places and saves the trend lists that X returns. Halifax requires live directory confirmation. The scheduler collects trend lists. Clicking an X topic in the app requests example posts.
 
 ```sql
 select radar_internal.start_collection('https://YOUR_PROJECT_REF.supabase.co', true);

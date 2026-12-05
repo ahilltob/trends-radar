@@ -122,13 +122,14 @@ export async function createRadarServer({
       skippedLocations: last.skipped ?? 0, lastError: storageErrors[source] || last.error || null,
       ...(source === 'x' ? {
         paidCollectionEnabled: xOptIn,
-        unconfirmedCountries: store.directoryCheckedAt && store.directoryIncludesCountries
+        unconfirmedCountries: store.directoryCheckedAt && store.directoryComplete !== false && store.directoryIncludesCountries
           ? X_LOCATIONS.filter(place => place.kind === 'country' && !store.currentXLocations.some(item => item.id === place.id)).map(place => place.name)
           : [],
-        unconfirmedCities: store.directoryCheckedAt
+        unconfirmedCities: store.directoryCheckedAt && store.directoryComplete !== false
           ? X_CITIES.filter(city => !store.currentXLocations.some(item => item.id === city.id)).map(city => city.name)
           : [],
-        directoryCheckedAt: store.directoryCheckedAt ?? null
+        directoryCheckedAt: store.directoryCheckedAt ?? null,
+        directoryMethod: store.directoryMethod ?? null
       } : {})
     };
   }
@@ -161,7 +162,9 @@ export async function createRadarServer({
       if (source === 'x') {
         locations = await xClient.fetchLocations();
         if (locations !== lastDirectory) {
-          await store.record({ type: 'directory', time: isoNow(), includesCountries: true, locations });
+          const method = xClient.directoryMethod?.() || 'v2-directory';
+          await store.record({ type: 'directory', time: isoNow(), includesCountries: true, locations,
+            method, complete: method !== 'feed-response' });
           lastDirectory = locations;
         }
         if (!locations.length) throw new Error('X listed no verified feeds for the requested countries or cities.');
@@ -188,7 +191,8 @@ export async function createRadarServer({
             if (error.retryAfterMs > 0) earliestRetry = Math.max(earliestRetry, Date.now() + error.retryAfterMs);
           }
           try {
-            await store.record({ ...snapshot, time: isoNow() });
+            const observed = source === 'x' && !snapshot.error && xClient.observedAt?.(location);
+            await store.record({ ...snapshot, time: observed || isoNow() });
           } catch (error) {
             paused = true;
             throw error;
@@ -200,6 +204,12 @@ export async function createRadarServer({
       const rejected = results.find(result => result.status === 'rejected');
       if (rejected) throw rejected.reason;
       summary.skipped = locations.length - index;
+      if (source === 'x' && xClient.verificationIssue?.()) {
+        const issue = xClient.verificationIssue();
+        summary.skipped += issue.skipped;
+        summary.error = cleanError(issue.error);
+        if (issue.error.retryAfterMs > 0) earliestRetry = Math.max(earliestRetry, Date.now() + issue.error.retryAfterMs);
+      }
     } catch (error) {
       summary.error = cleanError(error);
       if (error.retryAfterMs > 0) earliestRetry = Math.max(earliestRetry, Date.now() + error.retryAfterMs);
@@ -258,7 +268,7 @@ export async function createRadarServer({
       for (const [id, location] of store.xLocations) catalog.set(id, { ...catalog.get(id), ...location });
       const confirmed = new Set(store.currentXLocations.map(location => location.id));
       const xLocations = Array.from(catalog.values(), location => {
-        const checked = store.directoryCheckedAt && (location.kind !== 'country' || store.directoryIncludesCountries);
+        const checked = store.directoryCheckedAt && store.directoryComplete !== false && (location.kind !== 'country' || store.directoryIncludesCountries);
         const directoryStatus = confirmed.has(location.id) ? 'verified' : checked ? 'unsupported' : 'unverified';
         return { ...location, source: 'x', directoryStatus };
       });

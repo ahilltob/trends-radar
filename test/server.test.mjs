@@ -205,6 +205,10 @@ test('unverified X coverage can be browsed offline without adding Halifax or mis
     assert.equal(legacy.find(p => p.id==='x-ottawa').directoryStatus,'unsupported');
     await store.record({type:'directory', time:timestamp, includesCountries:true, locations:[city]});
     assert.equal((await places()).find(p => p.id==='x-ca').directoryStatus,'unsupported');
+    await store.record({type:'directory', time:timestamp, includesCountries:true, method:'feed-response', complete:false, locations:[city]});
+    const fallback = await places();
+    assert.equal(fallback.find(p => p.id==='x-ca').directoryStatus,'unverified');
+    assert.equal(fallback.find(p => p.id==='x-toronto').directoryStatus,'verified');
     assert.equal(calls.mock.callCount(),0);
   } finally { await api.close(); }
 });

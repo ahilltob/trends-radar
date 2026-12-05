@@ -1,4 +1,4 @@
-// Requested coverage. Only dedicated, directory-confirmed feeds can be collected.
+// Requested coverage. A live directory entry or successful dedicated feed confirms availability.
 function city(slug, name, regionId, lat, lon, aliases = []) {
   return { id: 'x-' + slug, name, country: regionId.slice(0, 2), regionId, kind: 'city', lat, lon, aliases }
 }
@@ -35,6 +35,16 @@ export const X_CITIES = [
 const halifax = city('halifax', 'Halifax', 'CA-NS', 44.65, -63.58)
 export const X_LOCATIONS = [...countries, ...X_CITIES]
 const locationCacheMs = 24 * 60 * 60 * 1000
+
+// Historical Twitter trend-directory WOEIDs are candidates for a live check.
+// https://gist.github.com/freakynit/bcfad39373ccfb84bd8e5a304f14b630/011e4fd2e2d919efd6ba9cd895edd1525a6495ea
+const historicalWoeids = {
+  ca:23424775, us:23424977, vancouver:9807, calgary:8775, edmonton:8676, winnipeg:2972,
+  toronto:4118, ottawa:3369, montreal:3534, 'quebec-city':3444, seattle:2490383,
+  'san-francisco':2487956, 'los-angeles':2442047, denver:2391279, 'dallas-fort-worth':2388929,
+  minneapolis:2452078, chicago:2379574, detroit:2391585, atlanta:2357024, miami:2450022,
+  'washington-dc':2514815, boston:2367105, 'new-york-city':2459115,
+}
 
 function normalizedPlace(value) {
   return String(value).normalize('NFD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]/g, '')
@@ -78,6 +88,10 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
   let verified = []
   let verifiedAt = 0
   let pendingLocations
+  let directoryMethod = null
+  let verificationIssue = null
+  const prefetched = new Map()
+  const observed = new Map()
   const postSearches = new Map()
   const cooldowns = new Map()
 
@@ -133,32 +147,97 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
     checkAccess()
     if (verifiedAt && Date.now() - verifiedAt < locationCacheMs) return verified
     if (!pendingLocations) {
-      pendingLocations = get('/2/trends/locations', 'locations').then(payload => {
-        verified = resolveLocations(rows(payload))
-        verifiedAt = Date.now()
+      pendingLocations = loadLocations().then(locations => {
+        verified = locations
+        verifiedAt = directoryMethod === 'feed-response' ? 0 : Date.now()
         return verified
       }).finally(() => { pendingLocations = undefined })
     }
     return pendingLocations
   }
 
-  async function fetchTrends(location) {
-    checkAccess()
-    const confirmed = verified.find(item => item.id === location?.id && item.woeid === location?.woeid)
-    if (!confirmed) throw serviceError('This place has no verified X trend feed.', 400)
-    const payload = await get('/2/trends/by/woeid/' + confirmed.woeid, 'trends', {
-      max_trends: '50', 'trend.fields': 'trend_name,tweet_count',
-    })
+  async function loadLocations() {
+    prefetched.clear()
+    verificationIssue = null
+    const missing = error => [404,410].includes(error.upstreamStatus)
+    try {
+      const payload = await get('/2/trends/locations','locations')
+      const result = resolveLocations(rows(payload))
+      directoryMethod = 'v2-directory'
+      return result
+    } catch (error) { if (!missing(error)) throw error }
+    try {
+      const entries = await get('/1.1/trends/available.json','locations')
+      if (!Array.isArray(entries)) throw serviceError('X returned an incomplete location directory.',502)
+      const result = resolveLocations(entries.map(place => ({...place, country_code:place.countryCode,
+        place_type:place.placeType?.name?.toLowerCase()})))
+      directoryMethod = 'legacy-directory'
+      return result
+    } catch (error) {
+      if (!missing(error) && error.upstreamStatus !== 403) throw error
+    }
+    directoryMethod = 'feed-response'
+    return verifyHistoricalLocations()
+  }
+
+  async function readTrends(confirmed, direct = false) {
+    const payload = await get('/2/trends/by/woeid/' + confirmed.woeid, 'trends', { max_trends:'50' })
     const resultLocation = payload?.meta?.location
     if (resultLocation && (
       (resultLocation.woeid != null && Number(resultLocation.woeid) !== confirmed.woeid)
       || (resultLocation.country_code && resultLocation.country_code !== confirmed.country)
-      || (resultLocation.place_type && resultLocation.place_type !== (confirmed.kind === 'country' ? 'country' : 'town'))
-    )) throw serviceError('X returned a different location than the requested feed.', 502)
-    return rows(payload).filter(item => typeof item?.trend_name === 'string' && item.trend_name.trim()).map(item => ({
+      || (resultLocation.place_type && String(resultLocation.place_type).toLowerCase() !== (confirmed.kind === 'country' ? 'country' : 'town'))
+      || (resultLocation.name && ![confirmed.name,...confirmed.aliases].map(normalizedPlace).includes(normalizedPlace(resultLocation.name)))
+    )) throw Object.assign(serviceError('X returned a different location than the requested feed.',502), {unconfirmed:true})
+    if (direct && (!Array.isArray(payload?.data) || (payload.errors && (!Array.isArray(payload.errors) || payload.errors.length)))) {
+      throw Object.assign(serviceError('X did not confirm this trend feed.',502),{unconfirmed:true})
+    }
+    const result = rows(payload).filter(item => typeof item?.trend_name === 'string' && item.trend_name.trim()).map(item => ({
       title: item.trend_name.trim(),
       ...(Number.isFinite(item.tweet_count) ? { tweetCount: item.tweet_count } : {}),
     }))
+    if (direct && ((!result.length && Number(resultLocation?.woeid) !== confirmed.woeid)
+        || (resultLocation != null && (typeof resultLocation !== 'object' || Array.isArray(resultLocation))))) {
+      throw Object.assign(serviceError('X did not confirm this trend feed.',502),{unconfirmed:true})
+    }
+    observed.set(confirmed.id,new Date().toISOString())
+    return result
+  }
+
+  async function verifyHistoricalLocations() {
+    const confirmed = new Map()
+    const deadline = Date.now() + 45_000
+    let next = 0, stopped
+    async function worker() {
+      while (!stopped && next < X_LOCATIONS.length && Date.now() < deadline) {
+        const location = X_LOCATIONS[next++]
+        const candidate = {...location,woeid:historicalWoeids[location.id.slice(2)],verification:'feed-response'}
+        try {
+          const result = await readTrends(candidate, true)
+          prefetched.set(candidate.id,result)
+          confirmed.set(candidate.id,candidate)
+        } catch (error) {
+          if (!error.unconfirmed && ![400,404,410].includes(error.upstreamStatus)) stopped = error
+        }
+      }
+    }
+    await Promise.all([worker(),worker(),worker()])
+    if (!confirmed.size) throw stopped || serviceError('X confirmed no dedicated feeds from the requested locations.',502)
+    if (confirmed.size !== X_LOCATIONS.length) {
+      const skipped = X_LOCATIONS.length - confirmed.size
+      verificationIssue = { skipped, error:stopped || serviceError('X did not confirm ' + skipped + ' requested feeds during this poll.',502) }
+    }
+    return X_LOCATIONS.filter(location => confirmed.has(location.id)).map(location => confirmed.get(location.id))
+  }
+
+  async function fetchTrends(location) {
+    checkAccess()
+    const confirmed = verified.find(item => item.id === location?.id && item.woeid === location?.woeid)
+    if (!confirmed) throw serviceError('This place has no verified X trend feed.', 400)
+    if (!prefetched.has(location.id)) return readTrends(confirmed)
+    const result = prefetched.get(location.id)
+    prefetched.delete(location.id)
+    return result
   }
 
   async function searchPosts(title) {
@@ -198,5 +277,6 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
     return postSearches.get(key)
   }
 
-  return { fetchLocations, fetchTrends, fetchPosts }
+  return { fetchLocations, fetchTrends, fetchPosts, directoryMethod:() => directoryMethod, verificationIssue:() => verificationIssue,
+    observedAt:location => observed.get(location.id) }
 }

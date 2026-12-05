@@ -67,11 +67,13 @@ export async function handleCollection(request, env, fetchImpl = fetch) {
     } else {
       xClient = createXClient({ enabled:env.X_PAID_COLLECTION_ENABLED === 'true', token:env.X_BEARER_TOKEN, fetchImpl });
       places = await xClient.fetchLocations();
-      events.push({ type:'directory', time:now(), includesCountries:true, locations:places });
+      const method = xClient.directoryMethod();
+      events.push({ type:'directory', time:now(), includesCountries:true, locations:places,
+        method, complete:method !== 'feed-response' });
     }
     let next = 0;
     async function worker() {
-      while (!paused && next < places.length && Date.now() < deadline) {
+      while (!paused && next < places.length && (Date.now() < deadline || xClient?.directoryMethod() === 'feed-response')) {
         const place = places[next++];
         const event = { type:'feed', source, locationId:place.id };
         try {
@@ -82,11 +84,17 @@ export async function handleCollection(request, env, fetchImpl = fetch) {
           event.error = message(error);
           summary.failed++;
         }
-        events.push({ ...event, time:now() });
+        const observed = source === 'x' && !event.error && xClient.observedAt(place);
+        events.push({ ...event, time:observed || now() });
       }
     }
     await Promise.all([worker(), worker(), worker()]);
     summary.skipped = places.length - next;
+    const issue = xClient?.verificationIssue();
+    if (issue) {
+      summary.skipped += issue.skipped;
+      remember(issue.error);
+    }
   } catch (error) {
     remember(error);
   }

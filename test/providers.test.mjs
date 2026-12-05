@@ -82,3 +82,69 @@ test('X recent search requests the timestamp and expands the post author', async
   assert.equal(post.author,'Fixture Author');
   assert.equal(post.createdAt,'2026-12-01T16:00:00Z');
 });
+
+test('X can resolve the documented legacy directory, including a dedicated Canadian Halifax', async () => {
+  const paths = [];
+  const client = createXClient({enabled:true, token:'fixture', fetchImpl:async url => {
+    paths.push(url.pathname);
+    if (url.pathname === '/2/trends/locations') return new Response('',{status:404});
+    assert.equal(url.pathname,'/1.1/trends/available.json');
+    return Response.json([
+      {woeid:10,name:'Halifax',countryCode:'GB',placeType:{name:'Town'}},
+      {woeid:12,name:'Halifax',countryCode:'CA',placeType:{name:'Town'}},
+      {woeid:13,name:'Toronto',countryCode:'CA',placeType:{name:'Town'}},
+      {woeid:14,name:'United States',countryCode:'US',placeType:{name:'Country'}},
+    ]);
+  }});
+  assert.deepEqual((await client.fetchLocations()).map(p=>p.id),['x-us','x-toronto','x-halifax']);
+  assert.equal(client.directoryMethod(),'legacy-directory');
+  await client.fetchLocations();
+  assert.equal(paths.length,2);
+});
+
+test('X directory authentication, credit, rate and service failures stop the cycle', async () => {
+  for (const [primary,legacy] of [[401],[402],[403],[429],[500],[404,401],[404,402],[404,429],[404,500]]) {
+    const statuses = legacy ? [primary,legacy] : [primary];
+    const calls = [];
+    const client = createXClient({enabled:true, token:'fixture', fetchImpl:async url => {
+      calls.push(url.pathname);
+      return new Response('',{status:statuses[calls.length-1]});
+    }});
+    await assert.rejects(client.fetchLocations());
+    assert.deepEqual(calls,['/2/trends/locations','/1.1/trends/available.json'].slice(0,statuses.length));
+  }
+});
+
+test('directory fallback persists only confirmed feed scopes and reuses each paid list', async () => {
+  const ids = [];
+  const byId = new Map([
+    ['23424775',{data:[{trend_name:'Canada topic'}],meta:{location:{woeid:23424775,country_code:'CA',place_type:'country',name:'Canada'}}}],
+    ['23424977',{data:[],meta:{location:{woeid:23424977}}}],
+    ['4118',{data:[{trend_name:'Toronto topic'}]}],
+    ['3534',{data:[{trend_name:'Wrong place'}],meta:{location:{woeid:23424977}}}],
+    ['8676',{data:[]}],
+    ['8775',{data:[{trend_name:'Partial'}],errors:[{detail:'Incomplete'}]}],
+    ['9807',{errors:[{detail:'Missing data'}]}],
+    ['2388929',{data:[{trend_name:'Dallas only'}],meta:{location:{woeid:2388929,name:'Dallas'}}}],
+  ]);
+  const client=createXClient({enabled:true,token:'fixture',fetchImpl:async url=>{
+    if (url.pathname==='/2/trends/locations') return new Response('',{status:404});
+    if (url.pathname==='/1.1/trends/available.json') return new Response('',{status:403});
+    assert.match(url.pathname,/^\/2\/trends\/by\/woeid\/\d+$/);
+    const id=url.pathname.split('/').at(-1);
+    ids.push(id);
+    return byId.has(id) ? Response.json(byId.get(id)) : new Response('',{status:404});
+  }});
+  const places=await client.fetchLocations();
+  assert.equal(client.directoryMethod(),'feed-response');
+  assert.deepEqual(places.map(p=>p.id),['x-ca','x-us','x-toronto']);
+  assert.equal(client.verificationIssue().skipped,20);
+  assert.equal(new Set(ids).size,23);
+  assert.equal(ids.length,23);
+  for (const [index,place] of places.entries()) {
+    assert.ok(Number.isFinite(Date.parse(client.observedAt(place))));
+    assert.deepEqual(await client.fetchTrends(place),[[{title:'Canada topic'}],[],[{title:'Toronto topic'}]][index]);
+  }
+  assert.equal(ids.length,23);
+  await assert.rejects(client.fetchTrends({id:'x-halifax',woeid:123}),/verified X trend feed/);
+});

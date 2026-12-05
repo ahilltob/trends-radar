@@ -70,7 +70,7 @@ Copy **.env.example** to **.env** beside **package.json**. On Windows, use `Copy
 
 The U.S. local feeds cover **Seattle, San Francisco, Los Angeles, Denver, Dallas–Fort Worth, Minneapolis, Chicago, Detroit, Atlanta, Miami, Washington, D.C., Boston, and New York City**. Google uses the corresponding metro markets, and X uses its verified city feeds. Canada retains its provincial and territorial Google coverage and its supported X cities.
 
-Restart the server after changing these settings. **Feed status** reports collection progress, upstream errors, and skips. The X token stays on the server. X verifies national and city feeds against its location directory. Halifax is included only after the directory confirms its dedicated Canadian city feed.
+Restart the server after changing these settings. **Feed status** reports collection progress, upstream errors, and skips. The X token stays on the server. The collector checks X's current location directory, then its legacy directory if the current endpoint is unavailable. If both are unavailable, it checks the requested countries and cities at their historically documented WOEIDs. Only successful, geographically consistent responses enter the map, and the same response supplies the trend list. Halifax always requires a dedicated Canadian city entry in a live directory.
 
 The server saves successful and failed polls in daily journals under **.radar-data/**. Leave it running to build local history. Live shows the latest successful list, its collection time, and any later collection failure. A successful empty list is recorded separately from a failed poll. The browser refreshes collected data from the local server every 30 seconds.
 
