@@ -1,0 +1,51 @@
+# Run the collector in Supabase
+
+Supabase Cron wakes an Edge Function, which fetches real feed lists and saves them in the project's private Postgres journal. The computer displaying the demo can be turned off between sessions.
+
+## Start Google
+
+Use a Supabase project and the current Supabase CLI. In the project folder, replace `YOUR_PROJECT_REF` with the reference from the Supabase dashboard.
+
+```sh
+supabase login
+supabase link --project-ref YOUR_PROJECT_REF
+supabase db push
+supabase functions deploy radar-collect --use-api
+```
+
+In that project's SQL Editor, run:
+
+```sql
+select radar_internal.start_collection('https://YOUR_PROJECT_REF.supabase.co');
+```
+
+This starts with Canada and the United States immediately. Each minute, the schedule polls one of 15 groups. Each of the 79 Google feeds is requested once per 15-minute window. A location can return an empty list, an error, or a verified list of topics. Configure only one collector for this catalog. Turn off the optional GitHub Google collector and the local polling process if either is running.
+
+Check successful polls and their topic counts in SQL Editor:
+
+```sql
+select payload->>'time' as observed_at, payload->>'locationId' as feed,
+       jsonb_array_length(payload->'rows') as topics
+from public.trends_radar_events
+where payload->>'type' = 'feed' and payload->>'source' = 'google'
+  and payload ? 'rows'
+order by seq desc limit 10;
+```
+
+To diagnose an empty results table, open **Edge Functions → radar-collect → Logs**, and inspect `select * from radar_internal.polls order by claimed_at desc limit 15;`. A finished poll with an error records the upstream failure. A blank `finished_at` means the worker has yet to save a result. Repeated requests for the same group and window share one claim.
+
+## Enable X when ready
+
+In **Edge Functions → Secrets**, set `X_BEARER_TOKEN` and `X_PAID_COLLECTION_ENABLED=true` after setting the spending limit for your X developer app. Re-run the start call with the second argument `true` to enable hourly X polls. Each X poll obtains the dedicated location list before collecting country and city trends. The scheduled collector only requests trend lists and the location directory. Example posts stay behind the app's explicit click action.
+
+```sql
+select radar_internal.start_collection('https://YOUR_PROJECT_REF.supabase.co', true);
+```
+
+Run the first, Google-only start command to disable the X schedule. To pause all future collection and retain saved snapshots:
+
+```sql
+select radar_internal.stop_collection();
+```
+
+The database generates its scheduler credential in Supabase Vault. The Node app's server can read the journal with the Supabase server-side credentials described in the project README. The standalone HTML keeps its bundled sample.

@@ -1,0 +1,5 @@
+project_id = "trends-radar"
+
+[functions.radar-collect]
+# The scheduler supplies its own scoped token, verified by the database claim.
+verify_jwt = false

@@ -1,0 +1,44 @@
+name: Test Supabase collector
+on:
+  push:
+    branches: [main]
+    paths:
+      - supabase/**
+      - server/google.mjs
+      - server/x.mjs
+      - public/geo/places.mjs
+      - test/edge-collector.test.mjs
+      - .github/workflows/test-supabase.yml
+  pull_request:
+    paths:
+      - supabase/**
+      - server/google.mjs
+      - server/x.mjs
+      - public/geo/places.mjs
+      - test/edge-collector.test.mjs
+      - .github/workflows/test-supabase.yml
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  local-backend:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: denoland/setup-deno@v2
+        with:
+          deno-version: v2.x
+      - name: Check the deployable Edge entry point
+        run: deno check --no-lock supabase/functions/radar-collect/index.ts
+      - uses: supabase/setup-cli@v1
+        with:
+          version: latest
+      - name: Migrate an ephemeral Supabase database
+        run: |
+          supabase db start
+          supabase migration up --local
+      - name: Test scheduler, journal and permissions
+        run: psql -X -v ON_ERROR_STOP=1 postgresql://postgres:postgres@127.0.0.1:54322/postgres -f supabase/tests/scheduler.sql

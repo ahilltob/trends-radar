@@ -35,6 +35,10 @@ From the opening map, Canada and the U.S. stay selectable for the first three ty
 
 ## Connect the feeds
 
+**To collect while your laptop is off**, use the [Supabase setup](supabase/README.md). Supabase runs the timer and saves the snapshots in a private database. Start Google first. Add X after configuring its server-side bearer token and enabling paid collection. The map can read that history when you next open the Node app with `SUPABASE_URL` and `SUPABASE_SECRET_KEY` configured.
+
+**To collect on this computer**, keep the Node app running with the source settings below. Closing it pauses collection until the next start.
+
 Copy **.env.example** to **.env** beside **package.json**. On Windows, use `Copy-Item .env.example .env`. On macOS or Linux, use `cp .env.example .env`.
 
 | Source | Settings in .env | Collection |
@@ -55,6 +59,10 @@ Opening Live, selecting a place, and replaying a story use saved snapshots. Clic
 Use one always-on Node.js process with outbound internet access. Start it with `npm start`, bind it with `HOST=0.0.0.0`, and use the port supplied by your host. Mount a persistent disk and point `RADAR_DATA_DIR` at its mount path so replay history survives redeploys. The standalone HTML is the offline sample.
 
 For a Google-only launch, enable `GOOGLE_LIVE_ENABLED` and leave paid X collection off. Open **Collected feeds → Feed status** to check the first successful poll for the places you plan to show. Start collecting before the demo to build a replay. To add X, configure its bearer token in the host's secret settings, set a spending limit in the X Developer Console, then enable the paid collector.
+
+### Optional public Google archive
+
+For a public archive of Google's RSS snapshots, set the GitHub Actions repository variable `RADAR_PUBLISH_GOOGLE` to `true` and run **Collect Google trends** once from Actions. The workflow then checks the feeds on a 15-minute schedule and commits observations under `google/` on the separate `radar-data` branch. With the variable unset, a manual run checks the two national feeds plus Ontario, Michigan and the Detroit metro. It reports feed status and counts only. Leave the variable off when Supabase is handling collection. To replay a public archive locally, point `RADAR_DATA_DIR` at the `google` directory of a checkout of that branch and start the Node app with polling off.
 
 ## Reading the replay
 
