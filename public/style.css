@@ -203,3 +203,30 @@ footer { border-top: 1px solid #23363d; padding-top: 13px; }
   .heat-neutral { gap: 3px; }
   .heat-neutral i { width: 9px; }
 }
+
+/* The range thumb travels between its two centre positions. Sightings and
+   tick labels use the same inset, including marks at the final instant. */
+.scrub-area { --thumb-width: 15px; }
+.timeline-player output { min-inline-size: 10.5ch; }
+.scrub-area input {
+  background-color: #29414b;
+  background-size: calc(100% - var(--thumb-width)) 100%;
+  background-position: center;
+  background-repeat: no-repeat;
+}
+.scrub-area input::-moz-range-thumb { box-sizing: border-box; width: var(--thumb-width); height: var(--thumb-width); }
+.histogram, .scrub-area #time-ticks { margin-inline: calc(var(--thumb-width) / 2); }
+.histogram { position: relative; display: block; pointer-events: auto; }
+.histogram button {
+  position: absolute; bottom: 0; display: flex; align-items: end; padding: 0;
+  width: max(3px,calc(var(--width) - 2px)); height: 100%;
+  border: 0; border-radius: 2px; background: transparent; cursor: pointer;
+}
+.histogram button i { width: 100%; height: var(--height); background: #48616b; }
+.histogram button.past i { background: rgba(var(--accent-rgb),.65); }
+.histogram button:hover i, .histogram button:focus-visible i { background: var(--accent); }
+.scrub-area #time-ticks { position: relative; display: block; height: 1.3em; }
+#time-ticks span { position: absolute; transform: translateX(-50%); white-space: nowrap; }
+#time-ticks span:first-child { transform: none; }
+#time-ticks span:last-child { transform: translateX(-100%); }
+#timeline-hint { margin: 12px 0 0; color: var(--muted); font-size: 12px; }

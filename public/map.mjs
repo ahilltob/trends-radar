@@ -7,6 +7,7 @@ const n = (Math.sin(29.5 * rad) + Math.sin(45.5 * rad)) / 2;
 const c = Math.cos(29.5 * rad) ** 2 + 2 * n * Math.sin(29.5 * rad);
 const rho0 = Math.sqrt(c - 2 * n * Math.sin(40 * rad)) / n;
 const sessions = new WeakMap();
+const pathBounds = new WeakMap();
 const relief = new URL('./geo/relief.webp', import.meta.url).href;
 const ns = 'http://www.w3.org/2000/svg';
 let nextId = 0;
@@ -22,6 +23,20 @@ function el(tag, attrs = {}, content) {
   for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, v);
   if (content !== undefined) node.textContent = content;
   return node;
+}
+
+function setAttr(node,key,value) {
+  const text=String(value);
+  if(node.getAttribute(key)!==text)node.setAttribute(key,text);
+}
+
+function regionBounds(path) {
+  let bounds=pathBounds.get(path);
+  if(!bounds){
+    bounds=path.getBBox();
+    if(bounds.width&&bounds.height)pathBounds.set(path,bounds);
+  }
+  return bounds;
 }
 
 const water = '#102735';
@@ -154,19 +169,28 @@ function create(svg) {
   const insets = el('g');
   const furniture=el('g',{class:'tr-map-furniture','aria-hidden':'true','pointer-events':'none'});
   svg.append(defs,sheet,oceanGround,base,labels,pins,insets,furniture);
-  const s = {svg,uid,base,bounds,xBorders,nationalWashes,regionLayer,observedRegionLayer,labels,pins,insets,furniture,options:{},locations:[],byCode:new Map(),active:new Set(),newest:new Set(),scale:1,cx:450,cy:230,view:'',interacted:false,frame:0};
+  const s = {svg,uid,base,bounds,xBorders,nationalWashes,regionLayer,observedRegionLayer,regionState:new Map(),labels,pins,insets,furniture,options:{},locations:[],byCode:new Map(),active:new Set(),newest:new Set(),scale:1,cx:450,cy:230,view:'',interacted:false,frame:0};
   sessions.set(svg,s);
   bindEvents(s);
-  s.observer = new ResizeObserver(() => { size(s); if(!s.interacted) fit(s,s.view); draw(s); });
+  s.observer = new ResizeObserver(() => {
+    if(!size(s))return;
+    if(!s.interacted)fit(s,s.view);
+    draw(s);
+  });
   s.observer.observe(svg);
   return s;
 }
 
 function size(s) {
   const box=s.svg.getBoundingClientRect();
+  s.hidden=!box.width||!box.height;
+  if(s.hidden && s.w)return false;
+  const oldW=s.w,oldH=s.h;
   s.w = Math.max(1, box.width || 840);
   s.h = Math.max(1, box.height || 450);
+  if(oldW===s.w && oldH===s.h)return false;
   s.svg.setAttribute('viewBox','0 0 '+s.w+' '+s.h);
+  return true;
 }
 // A country click fits the entire country and exposes its subdivisions. A later
 // zoom is relative to that fitted camera, so a large country works like a small one.
@@ -210,7 +234,7 @@ function fitCamera(s,view) {
   } else if(code==='CA') {
     s.cx=489; s.cy=-108; s.scale=Math.min(s.w/950,s.h/647);
   } else if (s.bounds.has(code)) {
-    const b=s.bounds.get(code).getBBox();
+    const b=regionBounds(s.bounds.get(code));
     if(b.width&&b.height) {
       s.cx=b.x+b.width/2; s.cy=b.y+b.height/2;
       s.scale=Math.min(10,s.w/(b.width*1.34+40),s.h/(b.height*1.34+40));
@@ -394,12 +418,12 @@ function shapePaint(kind,color,selected,landColor,source='google') {
 }
 const semanticAttrs=['data-location','data-source','data-symbol','data-observed','data-recent','data-browse','data-selected','data-rank','data-rank-color','tabindex','role','aria-pressed','aria-label'];
 function updatePath(path,attrs) {
-  for(const key of semanticAttrs)if(!(key in attrs))path.removeAttribute(key);
-  for(const [key,value] of Object.entries(attrs))path.setAttribute(key,value);
+  for(const key of semanticAttrs)if(!(key in attrs)&&path.hasAttribute(key))path.removeAttribute(key);
+  for(const [key,value] of Object.entries(attrs))setAttr(path,key,value);
   let title=path.querySelector('title');
   if(attrs['aria-label']){
     if(!title){title=el('title');path.append(title);}
-    title.textContent=attrs['aria-label'];
+    if(title.textContent!==attrs['aria-label'])title.textContent=attrs['aria-label'];
   }else title?.remove();
 }
 function styleGeography(s) {
@@ -410,6 +434,12 @@ function styleGeography(s) {
     const row=s.rankById.get(l?.id),color=s.live?null:rankColor(row?.rank);
     const active=Boolean(color),recent=active&&s.newest.has(l.id);
     const selected=Boolean(l&&l.id===s.options.selectedId);
+    if(kind==='region'){
+      const prev=s.regionState.get(code);
+      const mode=s.live?(s.overview?'country':'browse'):'replay';
+      if(prev && prev.l===l && prev.mode===mode && prev.recent===recent && prev.selected===selected && prev.row?.rank===row?.rank && sameRankDetails(prev.row,row))continue;
+      s.regionState.set(code,{l,mode,recent,selected,row});
+    }
     const attrs=shapePaint(kind,color,selected,path.dataset.paper);
     const browsable=s.live&&l&&(s.overview?kind==='national':kind==='region');
     const showFeed=l&&(!s.live||browsable);
@@ -434,15 +464,15 @@ function styleGeography(s) {
       const xRow=s.rankById.get(xCountry?.id),xColor=s.live?null:rankColor(xRow?.rank);
       const xActive=Boolean(xColor),xSelected=Boolean(xCountry&&xCountry.id===s.options.selectedId);
       const wash=s.nationalWashes.get(code);
-      wash.google.setAttribute('display',color?'inline':'none');
-      if(color){wash.google.setAttribute('fill',color);wash.google.setAttribute('fill-opacity','.21');}
-      wash.x.setAttribute('display',xColor?'inline':'none');
-      wash.casing.setAttribute('display',color&&xColor?'inline':'none');
-      if(color&&xColor)path.setAttribute('stroke-width',selected?6.9:6.1);
+      setAttr(wash.google,'display',color?'inline':'none');
+      if(color){setAttr(wash.google,'fill',color);setAttr(wash.google,'fill-opacity','.21');}
+      setAttr(wash.x,'display',xColor?'inline':'none');
+      setAttr(wash.casing,'display',color&&xColor?'inline':'none');
+      if(color&&xColor)setAttr(path,'stroke-width',selected?6.9:6.1);
       if(xColor){
-        wash.stripe.setAttribute('stroke',xColor);
-        wash.x.setAttribute('fill',color?'url(#'+s.uid+code+'-hatch)':xColor);
-        wash.x.setAttribute('fill-opacity',color?'.48':'.21');
+        setAttr(wash.stripe,'stroke',xColor);
+        setAttr(wash.x,'fill',color?'url(#'+s.uid+code+'-hatch)':xColor);
+        setAttr(wash.x,'fill-opacity',color?'.48':'.21');
       }
       if(!s.live&&xCountry){
         const newX=xActive&&s.newest.has(xCountry.id);
@@ -499,7 +529,7 @@ function drawInsets(s) {
   const codes=[...new Set([...outlying.map(insetCode),...(nationals.length?['US-AK','US-HI']:[])])];
   for(const [i,code] of codes.entries()) {
     const region=s.bounds.get(code);
-    const b=region.getBBox(),x=12+i*88,y=s.h-60,w=81,h=53;
+    const b=regionBounds(region),x=12+i*88,y=s.h-60,w=81,h=53;
     const scale=Math.min((w-8)/b.width,(h-9)/b.height);
     const dx=x+(w-b.width*scale)/2-b.x*scale,dy=y+(h-b.height*scale)/2-b.y*scale;
     const group=el('g',{'data-inset':code});
@@ -579,9 +609,9 @@ function separateLocalPairs(s,points) {
 }
 function applyCamera(s) {
   const tx=s.w/2-s.cx*s.scale,ty=s.h/2-s.cy*s.scale;
-  s.base.setAttribute('transform','translate('+tx+' '+ty+') scale('+s.scale+')');
-  s.svg.dataset.scale=String(s.scale);
-  for(const wash of s.nationalWashes.values())wash.hatch.setAttribute('patternTransform','scale('+(1/s.scale)+')');
+  setAttr(s.base,'transform','translate('+tx+' '+ty+') scale('+s.scale+')');
+  setAttr(s.svg,'data-scale',s.scale);
+  for(const wash of s.nationalWashes.values())setAttr(wash.hatch,'patternTransform','scale('+(1/s.scale)+')');
 }
 
 // Convert an Albers position back to spherical coordinates for the local
@@ -595,6 +625,9 @@ function unproject(x,y) {
 }
 function drawFurniture(s) {
   const group=s.furniture;
+  const layout=[s.w,s.h,s.scale,s.cx,s.cy,s.insets.childElementCount].join('/');
+  if(s.furnitureLayout===layout)return;
+  s.furnitureLayout=layout;
   group.replaceChildren();
   const center=unproject(s.cx,s.cy);
   if(!center)return;
@@ -710,20 +743,57 @@ function draw(s,refresh=false,notify=false) {
   drawFurniture(s);
 }
 
+function sameRankDetails(a,b) {
+  return a===b||(a?.time===b?.time&&a?.total===b?.total&&a?.failedAt===b?.failedAt&&a?.firstSeenAt===b?.firstSeenAt);
+}
+
+// When the same feeds are lit at the same ranks, the geometry, pins and label
+// layout already match. Later successful or failed polls can still change the
+// exact timestamp and first-seen text exposed by a symbol.
+function updateReplayDetails(s,active,newest,rows) {
+  const changed=new Set();
+  for(const location of s.locations){
+    const id=location.id,old=s.rankById.get(id),next=rows.get(id);
+    if(s.active.has(id)!==active.has(id)||s.newest.has(id)!==newest.has(id)||old?.rank!==next?.rank)return false;
+    if(!sameRankDetails(old,next))changed.add(id);
+  }
+  if(changed.size)for(const node of s.svg.querySelectorAll('[data-symbol][data-location]')){
+    const id=node.dataset.location;
+    if(!changed.has(id))continue;
+    const attrs=symbolAttributes(s.byId.get(id),node.dataset.symbol,active.has(id),newest.has(id),
+      id===s.options.selectedId,false,rows.get(id));
+    setAttr(node,'aria-label',attrs['aria-label']);
+    const title=node.querySelector('title');
+    if(title && title.textContent!==attrs['aria-label'])title.textContent=attrs['aria-label'];
+    if(node.dataset.symbol!=='national'||!node.closest('[data-inset]'))setAttr(node,'tabindex',attrs.tabindex);
+  }
+  for(const id of changed){
+    const location=s.byId.get(id),region=s.regionState.get(location.geo||id);
+    if(region?.l===location)region.row=rows.get(id);
+  }
+  return true;
+}
+
 export function renderMap(svg,options={}) {
   const s=sessions.get(svg)||create(svg);
-  const previousMode=s.live;
+  const previousMode=s.live,previous=s.options;
   s.options=options;s.live=options.mode==='live';
   const source=options.source||'google',view=options.view||'all';
-  s.locations=(options.locations||[]).filter(l=>s.live?!(l.kind==='country'&&feedSource(l)==='x'):source==='both'||feedSource(l)===source);
-  s.byId=new Map(s.locations.map(l=>[l.id,l]));
-  s.byCode=new Map(s.locations.filter(l=>feedSource(l)==='google'&&symbolKind(l)!=='local').map(l=>[l.kind==='country'?l.country:l.geo||l.id,l]));
-  s.xCountries=new Map(s.locations.filter(l=>l.kind==='country'&&feedSource(l)==='x').map(l=>[l.country,l]));
-  s.rankById=options.rankById||new Map();
-  s.active=new Set(options.activeIds||[]);s.newest=new Set(options.newestIds||[]);
-  size(s);
+  const newLocations=previousMode!==s.live||previous.locations!==options.locations||previous.source!==options.source;
+  if(newLocations){
+    s.locations=(options.locations||[]).filter(l=>s.live?!(l.kind==='country'&&feedSource(l)==='x'):source==='both'||feedSource(l)===source);
+    s.byId=new Map(s.locations.map(l=>[l.id,l]));
+    s.byCode=new Map(s.locations.filter(l=>feedSource(l)==='google'&&symbolKind(l)!=='local').map(l=>[l.kind==='country'?l.country:l.geo||l.id,l]));
+    s.xCountries=new Map(s.locations.filter(l=>l.kind==='country'&&feedSource(l)==='x').map(l=>[l.country,l]));
+  }
   const changedView=s.view!==view||s.live!==previousMode;
-  if(changedView){s.view=view;fit(s,view);}
-  svg.setAttribute('aria-label',s.live?'Browse Canadian and U.S. trend feeds. Scroll or use plus and minus to zoom from countries to regions and local feeds. Use the arrow keys to pan.':'Topic position at the replay time in Canadian and U.S. feeds, from blue at lower positions to red at number one.');
+  const resized=(!s.w||s.hidden||changedView)&&size(s);
+  if(changedView||(resized&&!s.interacted)){s.view=view;fit(s,view);}
+  const active=new Set(options.activeIds),newest=new Set(options.newestIds),rows=options.rankById||new Map();
+  const sameLayout=!s.live&&!newLocations&&!changedView&&!resized&&previous.selectedId===options.selectedId;
+  const alreadyDrawn=sameLayout&&updateReplayDetails(s,active,newest,rows);
+  s.rankById=rows;s.active=active;s.newest=newest;
+  if(alreadyDrawn)return;
+  setAttr(svg,'aria-label',s.live?'Browse Canadian and U.S. trend feeds. Scroll or use plus and minus to zoom from countries to regions and local feeds. Use the arrow keys to pan.':'Topic position at the replay time in Canadian and U.S. feeds, from blue at lower positions to red at number one.');
   draw(s,true,changedView);
 }

@@ -7,6 +7,7 @@ import test from 'node:test';
 import { createRadarServer } from '../server/main.mjs';
 import { RadarStore, topicId } from '../server/store.mjs';
 import { GOOGLE_LOCATIONS } from '../server/google.mjs';
+import { unpackLiveReport } from '../public/observation-wire.mjs';
 
 const city = { id: 'x-toronto', name: 'Toronto', country: 'CA', kind: 'city', lat: 43.65, lon: -79.38 };
 const firstStory = 'Northern lights';
@@ -28,10 +29,10 @@ async function journal(t) {
 async function start(store, env, xClient, googleLocations = [], readGoogle) {
   const app = await createRadarServer({ store, env, xClient, googleLocations, readGoogle });
   app.server.emit('listening');
-  function get(url) {
+  function get(url, headers = {}) {
     return new Promise(resolve => {
       let status;
-      app.server.emit('request', { method: 'GET', headers: { host: 'localhost' }, url }, {
+      app.server.emit('request', { method: 'GET', headers: { host: 'localhost', ...headers }, url }, {
         writeHead(code) { status = code; },
         end(body) { resolve({ status, body: JSON.parse(body) }); }
       });
@@ -41,6 +42,49 @@ async function start(store, env, xClient, googleLocations = [], readGoogle) {
 }
 
 const postUrl = title => '/api/x/posts?topic=' + encodeURIComponent(topicId(title));
+
+test('live refresh skips the report until a journal event arrives, including events with the same timestamp', async t => {
+  const store = await journal(t);
+  const app = await start(store, {}, {});
+  t.after(app.close);
+  const report = t.mock.method(store, 'report');
+  const feed = { type: 'feed', source: 'x', locationId: city.id, time: timestamp };
+  await store.record({ ...feed, rows: [{ title: firstStory }] });
+  const first = (await app.get('/api/live')).body;
+  const since = '/api/live?since=' + encodeURIComponent(first.revision);
+  const same = (await app.get(since)).body;
+  assert.equal(same.unchanged, true);
+  assert.equal(same.revision, first.revision);
+  assert.ok(same.status.x);
+  assert.equal(same.observations, undefined);
+  assert.equal(report.mock.callCount(), 1);
+  await store.record({ ...feed, rows: [{ title: secondStory }] });
+  const changed = (await app.get(since)).body;
+  assert.notEqual(changed.revision, first.revision);
+  assert.equal(changed.latestFeeds[0].rows[0].title, secondStory);
+  assert.equal(report.mock.callCount(), 2);
+});
+
+test('compact live transport preserves first sightings and full latest lists across sources', async t => {
+  const store = await journal(t);
+  const google = GOOGLE_LOCATIONS[0];
+  const app = await start(store, {}, {}, [google]);
+  t.after(app.close);
+  const rows = [{ title: firstStory, url: 'https://example.org/story' }, { title: secondStory }];
+  await store.record({ type: 'feed', source: 'google', locationId: google.id, time: timestamp, rows });
+  await store.record({ type: 'feed', source: 'x', locationId: city.id, time: timestamp, rows });
+  const full = (await app.get('/api/live')).body;
+  const compact = (await app.get('/api/live', { 'x-radar-format': 'compact' })).body;
+  assert.equal(compact.observations, undefined);
+  assert.deepEqual(compact.firstSightings.times, [timestamp]);
+  assert.equal(compact.firstSightings.feeds.length, 2);
+  const decoded = unpackLiveReport(compact);
+  assert.deepEqual(decoded.observations, full.observations.map(({topicId, locationId, source, time}) =>
+    ({topicId, locationId, source, time})));
+  assert.deepEqual(decoded.latestFeeds, full.latestFeeds);
+  assert.equal(decoded.revision, full.revision);
+  assert.equal(unpackLiveReport(full), full);
+});
 
 test('paid polling and post lookups require both explicit opt-in and a bearer token', async t => {
   const store = await journal(t);

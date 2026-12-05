@@ -9,6 +9,7 @@ import { X_CITIES, X_LOCATIONS, createXClient } from './x.mjs';
 import { GOOGLE_LOCATIONS, fetchGoogleLocation } from './google.mjs';
 import { RadarStore } from './store.mjs';
 import { createSupabaseStore, supabaseConfigured } from './supabase.mjs';
+import { packFirstSightings } from '../public/observation-wire.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const publicDir = path.join(root, 'public');
@@ -283,6 +284,10 @@ export async function createRadarServer({
       return json(response, 200, page);
     }
     if (pathname === '/api/live') {
+      const revision = String(store.cursor ?? store.eventsApplied);
+      if (url.searchParams.get('since') === revision) {
+        return json(response, 200, { unchanged: true, revision, status: status() });
+      }
       const catalog = new Map(X_LOCATIONS.map(location => [location.id, location]));
       for (const [id, location] of store.xLocations) catalog.set(id, { ...catalog.get(id), ...location });
       const confirmed = new Set(store.currentXLocations.map(location => location.id));
@@ -292,7 +297,13 @@ export async function createRadarServer({
         return { ...location, source: 'x', directoryStatus };
       });
       const locations = [...locationsGoogle, ...xLocations];
-      return json(response, 200, { mode: 'live', locations, ...store.report(allowedGoogleIds), status: status() });
+      const report = store.report(allowedGoogleIds);
+      if (request.headers?.['x-radar-format'] === 'compact') {
+        const { observations, ...rest } = report;
+        const firstSightings = packFirstSightings(observations, report.topics);
+        return json(response, 200, { mode: 'live', revision, locations, ...rest, firstSightings, status: status() });
+      }
+      return json(response, 200, { mode: 'live', revision, locations, ...report, status: status() });
     }
     if (pathname === '/api/x/posts') {
       if (request.method !== 'GET') return json(response, 405, { error: 'Post lookup requires a GET request.' });

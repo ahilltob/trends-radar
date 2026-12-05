@@ -23,18 +23,19 @@ const reader = {
 test('scoped cloud reader can only call the paginated read RPC, even if another key is present', async () => {
   const cursors = [];
   const store = createSupabaseStore({...credentials,...reader}, async (url, options) => {
-    assert.equal(url.pathname, '/rest/v1/rpc/read_trends_radar_events');
+    assert.equal(url.pathname, '/rest/v1/rpc/read_trends_radar_page');
     assert.equal(url.search, '');
     assert.equal(options.method, 'POST');
     assert.equal(options.headers.apikey, reader.SUPABASE_PUBLISHABLE_KEY);
     assert.equal(options.headers['x-radar-read-token'], reader.RADAR_READ_TOKEN);
     assert.equal(options.headers.Authorization, undefined);
     const params = JSON.parse(options.body);
-    assert.deepEqual(Object.keys(params), ['after_seq']);
+    assert.equal(params.through_seq, null);
     cursors.push(params.after_seq);
-    return Response.json(params.after_seq === 0 ? [{seq:7,payload:event}] : []);
+    return Response.json({through:7, cursors:[], rows:params.after_seq === 0 ? [[7,event]] : []});
   });
   await store.load();
+  await store.refresh(true);
   assert.equal(store.report().latestFeeds[0].rows[0].title, 'Aurora');
   await assert.rejects(store.record(event), /read-only/);
   assert.deepEqual(cursors, [0,7]);
@@ -50,7 +51,35 @@ test('partial or rejected reader credentials never fall back to privileged acces
     return new Response('Upstream echo: ' + reader.RADAR_READ_TOKEN,{status:403});
   });
   await assert.rejects(store.load(), error=>error.message.includes('403') && !error.message.includes(reader.RADAR_READ_TOKEN));
-  assert.deepEqual(calls, ['/rest/v1/rpc/read_trends_radar_events']);
+  assert.deepEqual(calls, ['/rest/v1/rpc/read_trends_radar_page']);
+});
+
+test('cold reader fetches concurrent pages against one committed revision, including sparse sequences', async () => {
+  const rows = Array.from({length:5_890}, (_,i) => [7 + 3*i, {
+    ...event, time:new Date(i*1000).toISOString()
+  }]);
+  let active = 0, maxActive = 0;
+  const calls = [];
+  const store = createSupabaseStore(reader, async (_url, options) => {
+    const {after_seq:after, through_seq:through} = JSON.parse(options.body);
+    const end = through ?? rows.at(-1)[0];
+    const visible = rows.filter(([id]) => id > after && id <= end);
+    const cursors = through === null ? visible.filter((_,i) => i%1000 === 999 && i+1 < visible.length).map(row=>row[0]) : [];
+    calls.push([after,through]);
+    if (calls.length === 1) rows.push([end+3,{...event,time:new Date(6_000_000).toISOString()}]);
+    maxActive = Math.max(maxActive, ++active);
+    await new Promise(resolve=>setImmediate(resolve));
+    active--;
+    return Response.json({through:end, cursors, rows:visible.slice(0,1000)});
+  });
+  await store.load();
+  assert.equal(calls.length,6);
+  assert.equal(maxActive,5);
+  assert.equal(store.rankHistory.sequence,5890);
+  assert.equal(store.cursor,rows.at(-2)[0]);
+  await store.refresh(true);
+  assert.equal(store.rankHistory.sequence,5891);
+  assert.equal(store.cursor,rows.at(-1)[0]);
 });
 
 test('Supabase journal tails stable sequence pages and uses the restricted append RPC', async () => {

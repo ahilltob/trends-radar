@@ -35,7 +35,7 @@ test('Vercel API routes use the private reader and recover after a failed cold s
     calls.push({ url: String(url), options });
     if (unavailable) return new Response(null, { status: 503 });
     const { after_seq } = JSON.parse(options.body);
-    return Response.json(after_seq === 0 ? [{ seq: 1, payload: event }] : []);
+    return Response.json({ through:1, cursors:[], rows:after_seq === 0 ? [[1,event]] : [] });
   });
 
   delete process.env.RADAR_READ_TOKEN;
@@ -60,7 +60,7 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   assert.equal(disabled.code, 503);
   assert.match(disabled.body.error, /paid X collection is off/i);
   for (const { url, options } of calls) {
-    assert.equal(url, 'https://radar.example/rest/v1/rpc/read_trends_radar_events');
+    assert.equal(url, 'https://radar.example/rest/v1/rpc/read_trends_radar_page');
     assert.equal(options.method, 'POST');
     const headers = new Headers(options.headers);
     assert.equal(headers.get('apikey'), settings.SUPABASE_PUBLISHABLE_KEY);

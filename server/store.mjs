@@ -32,6 +32,7 @@ export class RadarStore {
     this.cycles = { google: null, x: null };
     this.writeQueue = Promise.resolve();
     this.skippedRecords = 0;
+    this.eventsApplied = 0;
   }
 
   async load() {
@@ -73,6 +74,7 @@ export class RadarStore {
 
   apply(event) {
     const { source, time, locationId } = event;
+    this.eventsApplied++;
     if (event.type === 'directory') {
       this.directoryCheckedAt = time;
       this.directoryComplete = event.complete !== false;

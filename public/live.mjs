@@ -36,7 +36,7 @@ function placeRow(place) {
 }
 
 export function mountLive(container, {data, onReplay, onPosts}) {
-  let index, snapshots, health, selectedId = null, viaParent = null, query = '';
+  let index, snapshots, health, displayedStates, selectedId = null, viaParent = null, query = '';
   const expanded = new Set();
   const interestTerms = new Map();
   container.innerHTML = '<div class="live-layout">'
@@ -57,6 +57,7 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     index = buildPlaceIndex(data.locations);
     snapshots = new Map((data.latestFeeds || []).map(feed=>[feed.source+'|'+feed.locationId,feed]));
     health = new Map((data.availability || []).map(feed=>[feed.source+'|'+feed.locationId,feed]));
+    displayedStates = [data.status?.google?.state,data.status?.x?.state];
     if (!index.byId.has(selectedId)) selectedId = null;
   }
   function sourceState(place, source) {
@@ -240,6 +241,7 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     resetMap(map);
   }
   function update(nextData) {
+    if (data === nextData) { updateStatus(); return; }
     const oldMode=data.mode;
     const focus=document.activeElement, searching=focus?.id==='live-place-search';
     const editingInterest=focus?.id==='city-interest-term';
@@ -253,6 +255,13 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     const search=container.querySelector('#live-place-search');
     const activeInput=searching?search:editingInterest?container.querySelector('#city-interest-term'):null;
     if(activeInput){activeInput.focus({preventScroll:true});activeInput.setSelectionRange(...position);}
+  }
+  function updateStatus() {
+    const states = [data.status?.google?.state,data.status?.x?.state];
+    if (states.some((state,i)=>state!==displayedStates[i])) {
+      displayedStates = states;
+      renderFeeds(current());
+    }
   }
   container.addEventListener('click',e=>{
     const button=e.target.closest('button');
@@ -284,5 +293,5 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     list.innerHTML=listEntries(current());list.scrollTop=0;
   });
   refreshIndex(data);render();
-  return {update,reset,openPlace};
+  return {update,updateStatus,reset,openPlace};
 }

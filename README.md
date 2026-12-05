@@ -90,7 +90,9 @@ For a public archive of Google's RSS snapshots, set the GitHub Actions repositor
 
 Heat follows the topic’s position in the most recent successful list at or before the replay clock. Red means first in the feed, and lower positions move toward blue. Every source uses the same rank scale. A successful poll that omits the topic clears the heat for that place. A failed poll retains the last known position and its observation time.
 
-**First seen in this feed** records the earliest sighting even after a topic drops out. The timeline bars count new locations where the collector saw the topic. Scroll over the map to zoom while keeping the story and clock in place. Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants. All times are Eastern.
+**First seen in this feed** records the earliest sighting even after a topic drops out. A timeline bar starts at the exact time of the first new sighting it contains. Select a bar to jump to that instant. Taller bars mean more feeds first listed the topic during that interval. Places can also change colour between bars as their ranks change. Scroll over the map to zoom while keeping the story and clock in place. All times are Eastern.
+
+Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants.
 
 Run `node --test` for offline regression checks and `node scripts/build-offline.mjs` to rebuild the standalone demo. Geography sources are in **public/geo/SOURCES.txt** and artwork credits in **public/images/CREDITS.txt**.
 

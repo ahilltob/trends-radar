@@ -50,6 +50,8 @@ select radar_internal.stop_collection();
 
 The database generates its scheduler credential in Supabase Vault. The Node app's server can read the journal with the Supabase server-side credentials described in the project README. The standalone HTML keeps its bundled sample.
 
+The hosted map uses the private journal reader to load saved events in parallel on a cold start. Each group of pages reads up to the same sequence number. Subsequent requests read only newer events. Run `supabase db push` before deploying an updated web server so its reader function is available.
+
 ### Optional hosted X example posts
 
 Google-only hosting needs no X settings. For paid example posts, put `X_PAID_COLLECTION_ENABLED=true` and `X_BEARER_TOKEN` in the web server's private environment as well. Generate a separate cache credential on your computer:

@@ -56,9 +56,10 @@
       <section class="card timeline-card" aria-labelledby="timeline-heading">
         <div class="timeline-head"><h2 id="timeline-heading"><span class="heading-icon" data-icon="clock"></span>Replay timeline</h2><span class="timeline-date"><span data-icon="calendar" data-size="15"></span><span id="date"></span></span></div>
         <div class="timeline-player"><button class="play-btn" id="play"><span data-icon="play" data-size="15"></span><span>Play</span></button><output id="time" for="scrubber"></output>
-          <div class="scrub-area"><input type="range" id="scrubber" min="0" max="40" step="1" value="20" aria-label="Replay time"><div id="time-ticks" aria-hidden="true"></div></div>
+          <div class="scrub-area"><div id="histogram" class="histogram" role="group" aria-label="First sightings by time"></div><input type="range" id="scrubber" min="0" max="40" step="any" value="20" aria-label="Replay time" aria-describedby="timeline-hint"><div id="time-ticks" aria-hidden="true"></div></div>
           <button class="speed" id="speed" aria-label="Change playback speed">1×</button>
         </div>
+        <p id="timeline-hint">Each bar starts at a new feed sighting. Select a bar to jump there.</p>
       </section>
       </div>
       <div class="dashboard-column story-column">

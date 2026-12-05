@@ -89,13 +89,14 @@ class SupabaseStore extends RadarStore {
     return this.pending;
   }
   async readTail() {
+    if (this.readOnly) {
+      await this.readPages();
+      this.refreshedAt = Date.now();
+      return;
+    }
     for (;;) {
       const query = new URLSearchParams({select:'seq,payload', seq:'gt.' + this.cursor, order:'seq.asc', limit:'200'});
-      const response = this.readOnly
-        ? await this.request('rpc/read_trends_radar_events', {
-          method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({after_seq:this.cursor})
-        })
-        : await this.request('trends_radar_events?' + query);
+      const response = await this.request('trends_radar_events?' + query);
       const rows = await response.json();
       if (!Array.isArray(rows)) throw new Error('Invalid Supabase journal response.');
       if (!rows.length) break;
@@ -106,6 +107,45 @@ class SupabaseStore extends RadarStore {
       }
     }
     this.refreshedAt = Date.now();
+  }
+  async readPages() {
+    const fetchPage = async (after, through) => {
+      const response = await this.request('rpc/read_trends_radar_page', {
+        method:'POST', headers:{'Content-Type':'application/json'},
+        body:JSON.stringify({after_seq:after, through_seq:through})
+      });
+      return response.json();
+    };
+    const first = await fetchPage(this.cursor, null);
+    const { through, cursors } = first;
+    if (!Number.isSafeInteger(through) || through < this.cursor || !Array.isArray(cursors)) {
+      throw new Error('Invalid Supabase journal window.');
+    }
+    let previous = this.cursor;
+    for (const cursor of cursors) {
+      if (!Number.isSafeInteger(cursor) || cursor <= previous || cursor >= through) {
+        throw new Error('Invalid Supabase journal cursor.');
+      }
+      previous = cursor;
+    }
+    const applyPage = (page, end) => {
+      if (page.through !== through || !Array.isArray(page.rows)) throw new Error('Invalid Supabase journal page.');
+      for (const [seq, payload] of page.rows) {
+        if (!Number.isSafeInteger(seq) || seq <= this.cursor || seq > end) throw new Error('Invalid Supabase journal sequence.');
+        this.apply(payload);
+        this.cursor = seq;
+      }
+      if (this.cursor !== end) throw new Error('Incomplete Supabase journal page.');
+    };
+    applyPage(first, cursors[0] ?? through);
+    // Download concurrently, then reduce in commit order. A retry resumes
+    // after the last applied row, even if a later batch fails.
+    const parallelism = 6;
+    for (let start = 0; start < cursors.length; start += parallelism) {
+      const batch = cursors.slice(start, start + parallelism);
+      const pages = await Promise.all(batch.map(after => fetchPage(after, through)));
+      for (const [i, page] of pages.entries()) applyPage(page, cursors[start + i + 1] ?? through);
+    }
   }
   async record(event) {
     if (this.readOnly) throw new Error('The cloud journal is read-only with this credential.');
