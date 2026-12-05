@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { pipeline } from 'node:stream/promises';
 import { fetchCachedXPosts } from './x-post-cache.mjs';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
@@ -25,11 +26,22 @@ const isoNow = () => new Date().toISOString();
 const enabledFlag = value => value?.trim().toLowerCase() === 'true';
 
 function json(response, status, body) {
+  const value = JSON.stringify(body);
   response.writeHead(status, {
     'Content-Type': 'application/json; charset=utf-8',
     'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff'
   });
-  response.end(JSON.stringify(body));
+  if (Buffer.byteLength(value) < 256 * 1024) return response.end(value);
+
+  // Multi-day replay data can exceed the host's buffered response limit.
+  const bytes = Buffer.from(value);
+  const chunkSize = 64 * 1024;
+  function* chunks() {
+    for (let start = 0; start < bytes.length; start += chunkSize) {
+      yield bytes.subarray(start, start + chunkSize);
+    }
+  }
+  return pipeline(chunks(), response);
 }
 
 async function serveFile(request, response, pathname) {
@@ -258,11 +270,18 @@ export async function createRadarServer({
     } catch {
       return json(response, 400, { error: 'Invalid path.' });
     }
-    if (store.externalScheduler && ['/api/status', '/api/live', '/api/x/posts'].includes(pathname)) {
+    if (store.externalScheduler && ['/api/status', '/api/live', '/api/replay', '/api/x/posts'].includes(pathname)) {
       try { await store.refresh(); }
       catch (error) { return json(response, 503, {error:cleanError(error)}); }
     }
     if (pathname === '/api/status') return json(response, 200, status());
+    if (pathname === '/api/replay') {
+      const topic = store.topics.get(url.searchParams.get('topic'));
+      if (!topic) return json(response, 404, { error: 'Unknown replay topic.' });
+      const page = store.rankHistory.page(topic, allowedGoogleIds, url.searchParams.get('cursor'));
+      if (!page) return json(response, 400, { error: 'Invalid replay cursor.' });
+      return json(response, 200, page);
+    }
     if (pathname === '/api/live') {
       const catalog = new Map(X_LOCATIONS.map(location => [location.id, location]));
       for (const [id, location] of store.xLocations) catalog.set(id, { ...catalog.get(id), ...location });

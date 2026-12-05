@@ -123,14 +123,14 @@ const schedules = {
   },
 };
 
-const observations = topics.flatMap(({id, title}) =>
+const firstSightings = topics.flatMap(({id, title}) =>
   Object.entries(schedules[id]).flatMap(([source, sightings]) =>
-    sightings.map(([clock, place], index) => ({
+    sightings.map(([clock, place]) => ({
       source, locationId: source === 'x' ? 'x-' + place : place, topicId: id,
-      title, time: at(clock), rank: 1 + (index % 8),
+      title, time: at(clock),
     }))
   )
-).sort((a, b) => a.time.localeCompare(b.time));
+);
 
 // The final sample poll is independent of the historical first sightings.
 // Row order is the authored 6 p.m. ranking; a past sighting may have dropped
@@ -163,6 +163,65 @@ const latestFeeds = locations.filter(location => finalRankings[location.id]).map
     topicId, title:location.source === 'x' ? hashtags[topicId] : topicNames.get(topicId), rank:index+1
   }))
 }));
+
+// Each path starts at the story's first appearance in that feed. Only our five
+// demo stories are tracked here; other entries account for the remaining slots.
+const rankPaths = {
+  google: {
+    aurora:[10,7,4,2,1,3,6], soccer:[7,5,4,2,1,5], moon:[9,6,4,3,2,5],
+    storm:[5,2,1,3,4,8], film:[8,6,3,2,5,9],
+  },
+  x: {
+    aurora:[37,18,6,2,1,8], soccer:[14,6,2,4,13], moon:[23,13,5,1,7],
+    storm:[11,4,1,7,16], film:[28,16,8,3,6],
+  },
+};
+const torontoAurora = [10,1,null,6,2,1];
+const observations = [];
+const histories = new Map(topics.map(({id}) => [id, { topicId:id, feeds:[] }]));
+const startTime = Date.parse(at('08:00'));
+const endTime = Date.parse(asOf);
+
+for (const {id:locationId, source} of locations) {
+  const starting = firstSightings.filter(row => row.locationId === locationId);
+  if (!starting.length) continue;
+  const step = (source === 'google' ? 15 : 60) * 60_000;
+  const tracks = starting.map(sighting => {
+    const track = {source, locationId, snapshots:[]};
+    histories.get(sighting.topicId).feeds.push(track);
+    const path = locationId === 'x-toronto' && sighting.topicId === 'aurora'
+      ? torontoAurora : rankPaths[source][sighting.topicId];
+    return {sighting, path, firstTime:Date.parse(sighting.time), track};
+  });
+  for (let tick = startTime; tick <= endTime; tick += step) {
+    const time = new Date(tick).toISOString();
+    const final = tick === endTime ? finalRankings[locationId] : null;
+    const total = final ? final.length : (source === 'google' ? 10 : 50);
+    const open = Array.from({length:total}, (_, i) => i + 1);
+    for (const {sighting, path, firstTime, track} of tracks) {
+      let rank = null;
+      if (final) {
+        const position = final.indexOf(sighting.topicId);
+        if (position >= 0) rank = position + 1;
+      } else if (tick >= firstTime) {
+        const stepsSinceFirst = (tick - firstTime) / step;
+        const preferred = path[Math.min(stepsSinceFirst, path.length - 1)];
+        if (preferred != null) {
+          // Simultaneous stories occupy distinct slots in this sample poll.
+          rank = open.reduce((best, n) => Math.abs(n-preferred) < Math.abs(best-preferred) ? n : best);
+          open.splice(open.indexOf(rank), 1);
+        }
+      }
+      track.snapshots.push({time, rank, total});
+      if (tick === firstTime) observations.push({...sighting, rank});
+    }
+  }
+}
+observations.sort((a,b) => a.time.localeCompare(b.time));
+
+export function sampleRankHistory(topicId) {
+  return histories.get(topicId) ?? {topicId, feeds:[]};
+}
 
 export const SAMPLE = {
   mode:'sample', asOf, topics, locations, observations, latestFeeds,

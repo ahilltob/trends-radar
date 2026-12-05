@@ -23,7 +23,7 @@ export function supabaseConfigured(env) {
   return Boolean(url);
 }
 
-export function createSupabaseStore(env, fetchImpl = fetch) {
+export function createSupabaseStore(env, fetchImpl = fetch, options = {}) {
   if (!supabaseConfigured(env)) throw new Error('Supabase journal credentials are missing.');
   const {url, serverKey, publishableKey, readToken} = credentials(env);
   const readOnly = Boolean(readToken);
@@ -64,14 +64,14 @@ export function createSupabaseStore(env, fetchImpl = fetch) {
     }
     return response;
   }
-  return new SupabaseStore(request, readOnly);
+  return new SupabaseStore(request, readOnly, options);
 }
 
 // Reuse RadarStore's replay and feed-status reducer. This store persists only
 // in Postgres. Multiple requests share a tail read and resume from its cursor.
 class SupabaseStore extends RadarStore {
-  constructor(request, readOnly) {
-    super();
+  constructor(request, readOnly, options) {
+    super(undefined, options);
     this.request = request;
     this.readOnly = readOnly;
     this.externalScheduler = true;

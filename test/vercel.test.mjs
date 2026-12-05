@@ -3,6 +3,7 @@ import test from 'node:test';
 import live from '../api/live.js';
 import status from '../api/status.js';
 import posts from '../api/x/posts.js';
+import replay from '../api/replay.js';
 
 async function invoke(route, url, method = 'GET') {
   const result = {};
@@ -50,6 +51,9 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   assert.equal(result.body.mode, 'live');
   assert.equal(result.body.observations[0].time, time);
   assert.equal(result.body.latestFeeds[0].rows[0].title, 'Northern lights');
+  const replayData = await invoke(replay, '/api/replay?topic=' + result.body.topics[0].id);
+  assert.equal(replayData.code, 200);
+  assert.deepEqual(replayData.body.feeds[0].snapshots, [{time,rank:1,total:1}]);
   assert.equal((await invoke(status, '/api/status')).body.google.intervalMinutes, 15);
   assert.equal((await invoke(live, '/api/live', 'POST')).code, 405);
   const disabled = await invoke(posts, '/api/x/posts?topic=example');

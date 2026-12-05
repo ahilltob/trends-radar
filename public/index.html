@@ -37,19 +37,20 @@
           </div>
         </div>
         <div class="map-stage">
-          <svg id="map" class="radar-map" aria-label="Map of first observed locations" role="group"></svg>
+          <svg id="map" class="radar-map" aria-label="Topic position in each feed at the replay time" role="group"></svg>
           <div class="map-toolbar"><div class="popwrap"><button class="map-chip" id="geo-button" aria-expanded="false"><span data-icon="globe" data-size="15"></span><span id="geo-label">Canada + U.S.</span><span data-icon="down" data-size="14"></span></button>
             <div class="popmenu geo-menu" id="geo-menu" hidden><div class="menu-heading">Geographic view</div><button data-country="all">Canada + U.S.</button><button data-country="CA">Canada</button><button data-country="US">United States</button><div class="menu-heading">Feed level</div><select id="level" aria-label="Feed level"></select></div>
           </div></div>
           <div class="map-tools"><button id="zoom-in" aria-label="Zoom in" title="Zoom in"><span data-icon="plus"></span></button><button id="zoom-out" aria-label="Zoom out" title="Zoom out"><span data-icon="minus"></span></button><button id="reset-map" aria-label="Reset map view" title="Reset map view"><span data-icon="fit"></span></button></div>
           <div id="map-detail" class="map-detail" hidden></div>
         </div>
-        <div class="map-legend"><div class="legend-items" aria-label="Map legend">
+        <div class="heat-key"><span>Feed position</span><ol class="rank-scale" aria-label="Feed positions from coolest to hottest"></ol><span class="heat-neutral"><i aria-hidden="true"></i>Unranked</span></div>
+        <div class="map-legend"><div class="legend-items" aria-label="Map symbols">
             <span id="legend-region" title="Google province, territory, state or district feed"><i class="feed-mark region" aria-hidden="true"></i><span id="region-label">Google region</span></span>
             <span id="legend-local" title="Google U.S. metro feed"><i class="feed-mark local" aria-hidden="true"></i>Google metro</span>
             <span id="legend-x-city" title="X city feed"><i class="feed-mark x-city" aria-hidden="true"></i>X city</span>
-            <span id="legend-national" title="Google national feed"><i class="feed-mark national" aria-hidden="true"></i>Google country</span>
-            <span id="legend-x-country" title="X national feed"><i class="feed-mark x-country" aria-hidden="true"></i>X country</span>
+            <span id="legend-national" title="Google national feed · solid outline"><i class="feed-mark national" aria-hidden="true"></i>Google country</span>
+            <span id="legend-x-country" title="X national feed · dashed outline, striped fill when overlaid"><i class="feed-mark x-country" aria-hidden="true"></i>X country</span>
           </div><span id="map-count">0 feeds</span></div>
       </section>
       <section class="card timeline-card" aria-labelledby="timeline-heading">

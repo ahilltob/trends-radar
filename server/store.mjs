@@ -2,6 +2,7 @@ import { appendFile, mkdir, readdir } from 'node:fs/promises';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import path from 'node:path';
+import { RankHistory } from './rank-history.mjs';
 
 // Join the same spelling across feeds, including a multiword CamelCase hashtag.
 // Similar headlines and ambiguous abbreviations keep their own identities.
@@ -17,8 +18,9 @@ export function topicId(title) {
 }
 
 export class RadarStore {
-  constructor(directory) {
+  constructor(directory, { trackRanks = true } = {}) {
     this.directory = directory;
+    this.rankHistory = trackRanks ? new RankHistory() : null;
     this.firstObservations = new Map();
     this.latestByLocation = { google: new Map(), x: new Map() };
     this.topics = new Map();
@@ -102,9 +104,13 @@ export class RadarStore {
     } else if (lastSuccessAt !== previous.lastSuccessAt) {
       health.set(locationId, { ...previous, lastSuccessAt });
     }
-    if (event.error) return;
+    if (event.error) {
+      this.rankHistory?.record(source, locationId, time, null);
+      return;
+    }
 
     const rows = [];
+    const rankedTopics = this.rankHistory && new Array(event.rows.length);
     for (const [index, row] of event.rows.entries()) {
       const title = row.title?.trim();
       if (!title) continue;
@@ -115,6 +121,7 @@ export class RadarStore {
       if (row.url) entry.url = row.url;
       rows.push(entry);
       if (!this.topics.has(id)) this.topics.set(id, { id, title });
+      if (rankedTopics) rankedTopics[index] = this.topics.get(id);
       if (source === 'x') this.xSearchTitles.set(id, title);
       const key = JSON.stringify([source, locationId, id]);
       const first = this.firstObservations.get(key);
@@ -123,6 +130,7 @@ export class RadarStore {
       }
     }
 
+    this.rankHistory?.record(source, locationId, time, rankedTopics);
     const latest = this.latestByLocation[source];
     if (!latest.has(locationId) || time >= latest.get(locationId).time) {
       latest.set(locationId, { source, locationId, time, rows });

@@ -1,12 +1,13 @@
 import { createRadarServer } from './main.mjs';
 import { createSupabaseStore } from './supabase.mjs';
 
-async function connect() {
+async function connect(pathname) {
   const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN } = process.env;
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !RADAR_READ_TOKEN) {
     throw new Error('Configure the hosted map’s Supabase read connection.');
   }
-  const store = createSupabaseStore({ SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN });
+  const store = createSupabaseStore({ SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN }, fetch,
+    { trackRanks:pathname === '/api/replay' });
   return createRadarServer({ store });
 }
 
@@ -15,7 +16,7 @@ export function hostedRoute(pathname) {
   let app;
   return async function route(request, response) {
     try {
-      app ??= connect().catch(error => {
+      app ??= connect(pathname).catch(error => {
         app = undefined;
         throw error;
       });

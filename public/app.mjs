@@ -1,7 +1,8 @@
 import { icon, stampIcons } from './icons.mjs';
-import { SAMPLE, SAMPLE_POSTS } from './sample.mjs';
+import { SAMPLE, SAMPLE_POSTS, sampleRankHistory } from './sample.mjs';
 import { mountLive } from './live.mjs';
 import { renderMap, zoomMap, resetMap, focusMap } from './map.mjs';
+import { indexRankHistory, loadRankHistory, rankAt } from './rank-history.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -19,6 +20,8 @@ const state = {data:SAMPLE,view:'live',source:'both',topicId:'aurora',now:Date.p
   end:Date.parse(SAMPLE.end),country:'all',level:'all',selectedId:null,speed:1,playing:false,search:''};
 let frame = [], places = [], replayRows = [], locationIndex = new Map(), interval, liveRefresh, modeVersion = 0, dialogVersion=0;
 const postCache = new Map();
+const rankCache = new Map();
+let rankRevision = '', currentHistory = null, rankById = new Map();
 const sortedObs = data => data.observations.slice().sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
 let observations=sortedObs(SAMPLE);
 const activeTopic = () => state.data.topics.find(topic=>topic.id === state.topicId);
@@ -31,16 +34,22 @@ let liveController;
 
 const isSample = () => state.data.mode==='sample';
 const countryName = country => country === 'CA' ? 'Canada' : 'United States';
+const historyAt = time => currentHistory && time <= currentHistory.through ? currentHistory.index : null;
 function pause() { clearInterval(interval); state.playing=false; renderPlay(); }
 function renderPlay() {
   $('play').innerHTML=icon(state.playing?'pause':'play',14)+'<span>'+(state.playing?'Pause':'Play')+'</span>';
   $('play').setAttribute('aria-label',state.playing?'Pause replay':'Play replay');
-  $('play').disabled=!state.data.observations.length || state.end<=state.start;
+  $('play').disabled=!state.data.observations.length || state.end<=state.start || !historyAt(state.now);
 }
 function startClock() {
   clearInterval(interval);
   interval=setInterval(()=>{
-    state.now=Math.min(state.end,state.now+stepMs);
+    const next=Math.min(state.end,state.now+stepMs);
+    if(!historyAt(next)) {
+      if(currentHistory?.error) pause();
+      return;
+    }
+    state.now=next;
     renderFrame();
     if(state.now>=state.end) pause();
   },1200/state.speed);
@@ -59,11 +68,48 @@ function modal(title,html) {
   return dialogVersion;
 }
 function closeDialog() { dialogVersion++; if($('dialog').open) $('dialog').close(); }
-async function readApi(path) {
-  const response=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(18_000)});
+async function readApi(path, signal) {
+  const timeout = AbortSignal.timeout(18_000);
+  const response=await fetch(path,{cache:'no-store',signal:signal ? AbortSignal.any([signal,timeout]) : timeout});
   if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('The local collector is unavailable. Start the Node server from the project folder.');
   const data=await response.json(); if(!response.ok) throw new Error(data.error || 'The request could not be completed.');
   return data;
+}
+function selectHistory() {
+  if (!state.topicId) { currentHistory = null; return; }
+  const key = state.data.mode + '|' + state.topicId;
+  const cached = rankCache.get(key);
+  const revision = isSample() ? 'sample' : rankRevision;
+  if (cached && (cached.revision === revision || cached.pending)) { currentHistory = cached; return; }
+  // Keep existing, timestamped frames usable while a newer journal page loads.
+  const entry = { revision, index: cached?.index, through: cached?.through ?? -Infinity, error: false };
+  currentHistory = entry;
+  rankCache.delete(key);
+  rankCache.set(key, entry);
+  // Keep recent stories fast to revisit without retaining the entire journal.
+  if (rankCache.size > 6) {
+    const oldest = rankCache.keys().next().value;
+    rankCache.get(oldest).controller?.abort();
+    rankCache.delete(oldest);
+  }
+  if (isSample()) {
+    entry.index = indexRankHistory(sampleRankHistory(state.topicId).feeds);
+    entry.through = Infinity;
+    return;
+  }
+  entry.pending = true;
+  entry.controller = new AbortController();
+  loadRankHistory(state.topicId, path => readApi(path, entry.controller.signal))
+    .then(index => { entry.index = index; entry.through = Number(revision); })
+    .catch(() => { entry.error = true; })
+    .finally(() => {
+      entry.pending = false;
+      if (currentHistory !== entry || state.view !== 'replay') return;
+      if (entry.error) pause();
+      if (entry.revision !== rankRevision) selectHistory();
+      renderFrame();
+      renderPlay();
+    });
 }
 function updateLocations() {
   locationIndex=new Map(state.data.locations.map(loc=>[loc.id,loc]));
@@ -148,12 +194,19 @@ function renderSelection(){
   const loc=locationIndex.get(state.selectedId);
   if(!loc){$('map-detail').hidden=true;return;}
   const hit=frame.find(row=>row.locationId===loc.id);
-  const health=state.data.availability?.find(r=>r.source===loc.source && r.locationId===loc.id);
-  let detail=hit?'First seen in this feed · '+shortDate.format(new Date(hit.time))+' at '+formatTime(hit.time)+' ET':'No sighting by this time';
-  if(!hit&&health?.state==='error') detail+=' · Latest poll failed';
+  const rank=rankById.get(loc.id);
+  const stamp=t=>shortDate.format(new Date(t))+' at '+formatTime(t)+' ET';
+  const details=[];
+  if (!historyAt(state.now)) details.push(currentHistory?.error?'Feed positions unavailable':'Loading feed positions…');
+  else if (rank?.time) {
+    const position=rank.rank!=null?'#'+rank.rank+(rank.total!=null?' of '+rank.total:''):'Unlisted';
+    details.push(position+' · '+stamp(rank.time));
+  } else details.push('No recorded position by this time');
+  if (rank?.failedAt) details.push('Poll failed · '+stamp(rank.failedAt));
+  if (hit) details.push('First seen in this feed · '+stamp(hit.time));
   const level=drillLevel(loc);
   const action=level==='region'?'Explore regional feeds':level==='metro'?'Explore metro feeds':'Zoom to feed';
-  $('map-detail').innerHTML='<button class="icon-btn" data-detail-close aria-label="Dismiss location">'+icon('close',14)+'</button><strong>'+esc(loc.name)+'</strong><span>'+esc(sourceTitle[loc.source])+' · '+esc(kindNames[loc.kind])+' · '+esc(countryName(loc.country))+'</span><div>'+esc(detail)+'</div><button class="text-btn" data-focus>'+action+'</button>';
+  $('map-detail').innerHTML='<button class="icon-btn" data-detail-close aria-label="Dismiss location">'+icon('close',14)+'</button><strong>'+esc(loc.name)+'</strong><span>'+esc(sourceTitle[loc.source])+' · '+esc(kindNames[loc.kind])+' · '+esc(countryName(loc.country))+'</span>'+details.map(line=>'<div>'+esc(line)+'</div>').join('')+'<button class="text-btn" data-focus>'+action+'</button>';
   $('map-detail').hidden=false;
 }
 function selectPlace(id,focus=false){
@@ -164,12 +217,27 @@ function selectPlace(id,focus=false){
 }
 function renderFrame(){
   frame=replayRows.filter(row=>Date.parse(row.time)<=state.now);
-  const activeIds=new Set(frame.map(row=>row.locationId));
+  const firstSeen=new Map(frame.map(row=>[row.locationId,row.time]));
+  rankById=new Map();
+  const activeIds=new Set();
+  const history=historyAt(state.now);
+  let googleCount=0;
+  for (const place of places) {
+    const rank=rankAt(history?.get(place.id),state.now);
+    if (rank || firstSeen.has(place.id)) {
+      rankById.set(place.id,{...rank,firstSeenAt:firstSeen.get(place.id) || null});
+    }
+    if (rank?.rank != null) {
+      activeIds.add(place.id);
+      if (place.source==='google') googleCount++;
+    }
+  }
   const newestIds=new Set(frame.filter(row=>Date.parse(row.time)>state.now-stepMs).map(row=>row.locationId));
-  renderMap($('map'),{mode:'replay',locations:places,activeIds,newestIds,source:state.source,selectedId:state.selectedId,onSelect:id=>selectPlace(id),view:state.country});
-  const googleCount=frame.filter(row=>row.source==='google').length;
-  $('map-count').textContent=state.source==='both' ? googleCount+' Google · '+(frame.length-googleCount)+' X'
-    : activeIds.size+' '+(activeIds.size===1?'feed':'feeds')+' seen';
+  renderMap($('map'),{mode:'replay',locations:places,activeIds,newestIds,rankById,source:state.source,selectedId:state.selectedId,onSelect:id=>selectPlace(id),view:state.country});
+  if (currentHistory?.error) $('map-count').innerHTML='Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
+  else if (currentHistory && !history) $('map-count').textContent='Loading positions…';
+  else $('map-count').textContent=state.source==='both' ? googleCount+' Google · '+(activeIds.size-googleCount)+' X'
+    : activeIds.size+' '+(activeIds.size===1?'feed':'feeds')+' listing this topic';
   $('scrubber').max=Math.ceil((state.end-state.start)/stepMs);
   $('scrubber').value=Math.ceil((state.now-state.start)/stepMs);
   $('scrubber').style.setProperty('--pct',((state.now-state.start)/Math.max(1,state.end-state.start)*100)+'%');
@@ -205,7 +273,7 @@ function render() {
   $('view-title').textContent=browsing?'Live map':'Replay explorer';
   $('view-description').textContent=browsing
     ? 'Explore the latest Google searches and X conversations across Canada and the U.S.'
-    : 'Pick a story and replay its first sightings on Google and X.';
+    : 'Pick a story to replay its feed positions on Google and X.';
   $('mode-label').textContent=isSample()?'Sample data':'Collected feeds';
   $('mode-button').classList.toggle('live',!isSample());
   for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('chosen',b.dataset.mode===state.data.mode);
@@ -219,7 +287,7 @@ function render() {
   for(const source of ['google','x','both'])$(source+'-tab').setAttribute('aria-pressed',String(state.source===source));
   document.documentElement.style.setProperty('--accent',state.source==='x'?'#c19cec':'#9de3cb');
   document.documentElement.style.setProperty('--accent-rgb',state.source==='x'?'193,156,236':'157,227,203');
-  updateLocations();renderFeedSelect();renderLegend();renderStories();renderFrame();renderPlay();
+  updateLocations();selectHistory();renderFeedSelect();renderLegend();renderStories();renderFrame();renderPlay();
 }
 function setView(view) {
   closeMenus();closeDialog();
@@ -262,7 +330,7 @@ async function showStatus() {
   catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>'+showStatusBody(null);}
 }
 function showGuide(){
-  modal('Tuesday demo guide','<ol><li>In <strong>Live</strong>, open <strong>Canada</strong> to compare its national Google and X lists. Each list shows its latest snapshot time. You can also scroll in from the opening map to reveal provinces and states.</li><li>Click <strong>Ontario</strong> for provincial searches. Zoom closer and click <strong>Toronto</strong> or <strong>Ottawa</strong> for its city feed. Scroll out to return to a wider view. Click an X topic to see example posts.</li><li>Choose <strong>Replay</strong> beside a topic. Press <strong>Play</strong> in <strong>Overlay</strong> to see Google and X together. You can switch layers or scrub the shared clock.</li></ol><p>Amber areas show regional Google feeds. Teal circles show U.S. Google metros, and purple diamonds show X cities. Dashed and dotted national outlines identify the two country feeds. Each highlight records when the topic was <strong>first seen in this feed</strong>.</p><p>Sample snapshots and posts are fictional. All times are Eastern.</p>');
+  modal('Tuesday demo guide','<ol><li>In <strong>Live</strong>, open <strong>Canada</strong> to compare its national Google and X lists. Each list shows its latest snapshot time. You can also scroll in from the opening map to reveal provinces and states.</li><li>Click <strong>Ontario</strong> for provincial searches. Zoom closer and click <strong>Toronto</strong> or <strong>Ottawa</strong> for its city feed. Scroll out to return to a wider view. Click an X topic to see example posts.</li><li>Choose <strong>Replay</strong> beside a topic. Press <strong>Play</strong> in <strong>Overlay</strong> to see Google and X together. You can switch layers or scrub the shared clock.</li></ol><p>Colour shows the topic’s position in each feed at the replay time. Red means #1. The same position has the same colour on both sources. Select a country, region, metro circle or city diamond for its position, snapshot time and <strong>first seen in this feed</strong>.</p><p>Sample snapshots and posts are fictional. All times are Eastern.</p>');
 }
 async function viewPosts(topicId){
   const topic=state.data.topics.find(item=>item.id===topicId); if(!topic)return;
@@ -289,14 +357,18 @@ function allSightings(){
 function applyLive(data,initial){
   const rows=sortedObs(data);const firstBatch=!observations.length;
   const latestCapture=(data.latestFeeds || []).reduce((latest,feed)=>Math.max(latest,Date.parse(feed.time)||0),0);
+  const lastAttempt=(data.availability || []).reduce((latest,feed)=>Math.max(latest,Date.parse(feed.lastAttemptAt)||0),latestCapture);
   const min=rows.length?Date.parse(rows[0].time):(latestCapture||Date.now());
-  const max=Math.max(min,latestCapture,rows.length?Date.parse(rows.at(-1).time):0);
+  const max=Math.max(min,lastAttempt,rows.length?Date.parse(rows.at(-1).time):0);
+  rankRevision=String(max);
   state.start=Math.floor(min/stepMs)*stepMs; state.end=max;
   state.now=initial||firstBatch?state.end:Math.max(state.start,Math.min(state.end,state.now));state.data=data;observations=rows;
   if(!data.topics.some(t=>t.id===state.topicId))state.topicId=data.topics[0]?.id || null;
 }
 function selectDataset(data) {
   pause();
+  for (const entry of rankCache.values()) entry.controller?.abort();
+  rankCache.clear(); currentHistory=null;
   if(data.mode==='live')applyLive(data,true);
   else{
     state.data=SAMPLE;observations=sortedObs(SAMPLE);state.start=Date.parse(SAMPLE.start);
@@ -367,6 +439,11 @@ $('scrubber').oninput=e=>{pause();state.now=Math.min(state.end,state.start+Numbe
 $('story-search-btn').onclick=()=>{const box=$('story-search-box');box.hidden=!box.hidden;if(!box.hidden)$('story-search').focus();else{state.search='';$('story-search').value='';renderStories();}};
 $('story-search').oninput=e=>{state.search=e.target.value.trim();renderStories();};
 $('story-list').onclick=e=>{const b=e.target.closest('[data-topic]');if(b){state.topicId=b.dataset.topic;state.selectedId=null;state.search='';$('story-search').value='';render();}};
+$('map-count').onclick=e=>{
+  if (!e.target.closest('[data-rank-retry]')) return;
+  rankCache.delete(state.data.mode+'|'+state.topicId);
+  render();
+};
 $('sightings').onclick=e=>{const b=e.target.closest('[data-place]');if(b)selectPlace(b.dataset.place,true);};
 $('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.selectedId=null;renderFrame();}else if(e.target.closest('[data-focus]')){
   const loc=locationIndex.get(state.selectedId);

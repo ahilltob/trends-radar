@@ -1,4 +1,5 @@
 import atlas from './geo/atlas.mjs';
+import { rankBands, rankColor } from './rank-colors.mjs';
 
 // An Albers equal-area map with standard parallels of 29.5° and 45.5°.
 const rad = Math.PI / 180;
@@ -38,6 +39,17 @@ const basePlaces = [
   ['Yellowknife', -114.37, 62.45]
 ];
 
+function drawRankLegend(svg) {
+  const scale=svg.closest('.map-card')?.querySelector('.rank-scale');
+  if(!scale || scale.childElementCount)return;
+  for(const band of [...rankBands].reverse()){
+    const item=document.createElement('li');
+    item.style.setProperty('--swatch',band.color);
+    item.textContent=band.label;
+    scale.append(item);
+  }
+}
+
 function graticule() {
   const segments = [];
   for (let lon = -180; lon < -34; lon += 10) {
@@ -67,11 +79,7 @@ function create(svg) {
   const ocean=el('linearGradient',{id:uid+'sea',x2:'.85',y2:'1'});
   ocean.append(el('stop',{offset:0,'stop-color':'#132e3d'}),el('stop',{offset:.6,'stop-color':water}),el('stop',{offset:1,'stop-color':'#0c212e'}));
   defs.append(land,clip,ocean);
-  for (const [source,color] of Object.entries(localColor)) {
-    const glow=el('radialGradient',{id:uid+source+'-glow'});
-    for (const [offset,opacity] of [[0,.42],[.48,.25],[1,0]]) glow.append(el('stop',{offset,'stop-color':color,'stop-opacity':opacity}));
-    defs.append(glow);
-  }
+  drawRankLegend(svg);
   const sheet = el('style',{},`
     .tr-map-bg { cursor: grab; }
     .tr-map-label {font-family: Inter, system-ui, sans-serif; pointer-events:none; user-select:none;}
@@ -97,6 +105,22 @@ function create(svg) {
   base.append(el('image',{href:relief,x:-660,y:-580,width:1960,height:1240,'clip-path':'url(#'+uid+'land)',opacity:'.98','pointer-events':'none'}));
   const secondaryLand=atlas.countries.filter(country=>!boundaryCountries.includes(country)).map(country=>country.d).join('');
   base.append(el('path',{d:secondaryLand,fill:'#142936','fill-opacity':.62,'fill-rule':'evenodd','pointer-events':'none'}));
+  // Washes sit under the provinces, states, rivers and lakes. Outlines are
+  // drawn above them so both country feeds remain readable at any zoom.
+  const nationalWashes=new Map();
+  for(const country of boundaryCountries){
+    const code=country.id==='USA'?'US':'CA';
+    const geometry=el('path',{id:uid+code+'-land',d:country.d,'fill-rule':'evenodd'});
+    const hatch=el('pattern',{id:uid+code+'-hatch',width:9,height:9,patternUnits:'userSpaceOnUse'});
+    const stripe=el('path',{d:'M-1 1L1 -1 M0 9L9 0 M8 10L10 8',fill:'none','stroke-width':2.5});
+    hatch.append(stripe);
+    defs.append(geometry,hatch);
+    const wash=source=>el('use',{href:'#'+uid+code+'-land','data-national-wash':source,
+      'data-country':code,display:'none','pointer-events':'none','aria-hidden':'true'});
+    const google=wash('google'),x=wash('x');
+    base.append(google,x);
+    nationalWashes.set(code,{google,x,hatch,stripe});
+  }
   const bounds = new Map();
   const regionLayer = el('g');
   const observedRegionLayer = el('g');
@@ -116,7 +140,13 @@ function create(svg) {
     const xOutline=outline.cloneNode(false),code=country.id==='USA'?'US':'CA';
     xOutline.setAttribute('class','tr-map-x-country');
     xOutline.setAttribute('display','none');
-    base.append(outline,xOutline);
+    // The dark casing keeps an X dash visible even when both sources have
+    // exactly the same colour on the same national perimeter.
+    const casing=el('path',{d:country.d,fill:'none',stroke:'#162731','stroke-width':4.7,
+      'stroke-dasharray':'7 5','stroke-linecap':'butt','vector-effect':'non-scaling-stroke',
+      display:'none','pointer-events':'none','aria-hidden':'true'});
+    nationalWashes.get(code).casing=casing;
+    base.append(outline,casing,xOutline);
     bounds.set(code,outline);xBorders.set(code,xOutline);
   }
   const labels = el('g',{class:'tr-map-label'});
@@ -124,7 +154,7 @@ function create(svg) {
   const insets = el('g');
   const furniture=el('g',{class:'tr-map-furniture','aria-hidden':'true','pointer-events':'none'});
   svg.append(defs,sheet,oceanGround,base,labels,pins,insets,furniture);
-  const s = {svg,uid,base,bounds,xBorders,regionLayer,observedRegionLayer,labels,pins,insets,furniture,options:{},locations:[],byCode:new Map(),active:new Set(),newest:new Set(),scale:1,cx:450,cy:230,view:'',interacted:false,frame:0};
+  const s = {svg,uid,base,bounds,xBorders,nationalWashes,regionLayer,observedRegionLayer,labels,pins,insets,furniture,options:{},locations:[],byCode:new Map(),active:new Set(),newest:new Set(),scale:1,cx:450,cy:230,view:'',interacted:false,frame:0};
   sessions.set(svg,s);
   bindEvents(s);
   s.observer = new ResizeObserver(() => { size(s); if(!s.interacted) fit(s,s.view); draw(s); });
@@ -319,36 +349,50 @@ function symbolKind(l) {
 function feedSource(l) {
   return l.source || (l.kind==='city'||String(l.id).startsWith('x-')?'x':'google');
 }
-function symbolAttributes(l,kind,active,recent,selected,live=false) {
+const snapshotClock=new Intl.DateTimeFormat('en-US',{
+  timeZone:'America/Toronto',month:'short',day:'numeric',hour:'numeric',minute:'2-digit',timeZoneName:'short',
+});
+function observedTime(time) {
+  return snapshotClock.format(new Date(time));
+}
+function symbolAttributes(l,kind,active,recent,selected,live=false,row) {
   const source=feedSource(l);
-  const timing=recent?'first seen in this feed at this step':active?'first seen in this feed earlier':'unseen by this time';
-  const label=live?'Open '+l.name+' '+l.kind+' trends':l.name+', '+(source==='x'?'X':'Google')+' '+l.kind+' feed, '+timing;
+  const color=rankColor(row?.rank);
+  let label='Open '+l.name+' '+l.kind+' trends';
+  if(!live){
+    const position=color?'#'+row.rank+' of '+row.total:row?.time?'Unlisted':'No saved rank';
+    label=l.name+', '+(source==='x'?'X':'Google')+' '+l.kind+' feed. '+position;
+    if(row?.time)label+=' at '+observedTime(row.time);
+    if(row?.failedAt)label+='. Feed update failed at '+observedTime(row.failedAt);
+    if(row?.firstSeenAt)label+='. First seen in this feed '+observedTime(row.firstSeenAt);
+  }
   const attrs={
     'data-location':l.id,'data-symbol':kind,'data-source':source,'data-selected':selected,
-    tabindex:live||active||selected?'0':'-1',role:'button','aria-pressed':selected,'aria-label':label
+    tabindex:live||active||row?.firstSeenAt||selected?'0':'-1',role:'button','aria-pressed':selected,'aria-label':label
   };
   if(live)attrs['data-browse']='true';
-  else {attrs['data-observed']=active;attrs['data-recent']=recent;}
+  else {
+    attrs['data-observed']=active;attrs['data-recent']=recent;
+    if(color){attrs['data-rank']=row.rank;attrs['data-rank-color']=color;}
+  }
   return attrs;
 }
-function shapePaint(kind,active,recent,selected,landColor,source='google') {
+function shapePaint(kind,color,selected,landColor,source='google') {
   if(kind==='national'){
     return {
-      fill:'none',stroke:active?(source==='x'?localColor.x:'#9abce8'):selected?'#c4d6d1':'#a7bfbb',
-      'stroke-opacity':active?'.98':'.67','stroke-width':selected?3.35:recent?2.8:active?2:.84,
-      'stroke-dasharray':active?(source==='x'?'2 8':'6 4'):'none',
-      'stroke-dashoffset':source==='x'?'3':'0','stroke-linecap':'butt'
+      fill:'none',stroke:color||(selected?'#d5dfdc':'#a7bfbb'),
+      'stroke-opacity':color?'1':'.67','stroke-width':color?(selected?5:4.2):selected?2.2:.84,
+      'stroke-dasharray':source==='x'?'7 5':'none','stroke-linecap':'butt'
     };
   }
   return {
-    fill:active?(recent?'#e9aa5d':'#cf9356'):landColor,
-    'fill-opacity':active?(recent?'.75':'.47'):'.06',
-    stroke:selected?'#fff1d9':recent?'#ffd79a':active?'#e4b57e':boundary,
-    'stroke-opacity':active||selected?'1':'.47','stroke-width':selected?2.9:recent?2.2:active?1.25:.72,
-    'stroke-dasharray':selected&&!active?'3 2':'none'
+    fill:color||landColor,'fill-opacity':color?'.68':'.06',
+    stroke:selected?'#fff6dd':color||boundary,
+    'stroke-opacity':color||selected?'1':'.47','stroke-width':selected?2.9:color?1.45:.72,
+    'stroke-dasharray':selected&&!color?'3 2':'none'
   };
 }
-const semanticAttrs=['data-location','data-source','data-symbol','data-observed','data-recent','data-browse','data-selected','tabindex','role','aria-pressed','aria-label'];
+const semanticAttrs=['data-location','data-source','data-symbol','data-observed','data-recent','data-browse','data-selected','data-rank','data-rank-color','tabindex','role','aria-pressed','aria-label'];
 function updatePath(path,attrs) {
   for(const key of semanticAttrs)if(!(key in attrs))path.removeAttribute(key);
   for(const [key,value] of Object.entries(attrs))path.setAttribute(key,value);
@@ -363,9 +407,10 @@ function styleGeography(s) {
     const kind=path.classList.contains('tr-map-country')?'national':'region';
     const l=s.byCode.get(code);
     const xCountry=s.xCountries.get(code);
-    const active=Boolean(l&&s.active.has(l.id)),recent=active&&s.newest.has(l.id);
+    const row=s.rankById.get(l?.id),color=s.live?null:rankColor(row?.rank);
+    const active=Boolean(color),recent=active&&s.newest.has(l.id);
     const selected=Boolean(l&&l.id===s.options.selectedId);
-    const attrs=shapePaint(kind,!s.live&&active,!s.live&&recent,selected,path.dataset.paper);
+    const attrs=shapePaint(kind,color,selected,path.dataset.paper);
     const browsable=s.live&&l&&(s.overview?kind==='national':kind==='region');
     const showFeed=l&&(!s.live||browsable);
     if(s.live && browsable){
@@ -379,34 +424,48 @@ function styleGeography(s) {
       });
     }
     attrs['pointer-events']=showFeed?(s.live||kind==='region'?'visiblePainted':'visibleStroke'):'none';
-    if(showFeed)Object.assign(attrs,symbolAttributes(l,kind,active,recent,selected,s.live));
+    if(showFeed)Object.assign(attrs,symbolAttributes(l,kind,active,recent,selected,s.live,row));
     updatePath(path,attrs);
     if(kind==='region'){
       const layer=active||selected?s.observedRegionLayer:s.regionLayer;
       if(path.parentNode!==layer)layer.append(path);
     }else{
       const xPath=s.xBorders.get(code);
-      const xActive=Boolean(xCountry&&s.active.has(xCountry.id)),xSelected=Boolean(xCountry&&xCountry.id===s.options.selectedId);
+      const xRow=s.rankById.get(xCountry?.id),xColor=s.live?null:rankColor(xRow?.rank);
+      const xActive=Boolean(xColor),xSelected=Boolean(xCountry&&xCountry.id===s.options.selectedId);
+      const wash=s.nationalWashes.get(code);
+      wash.google.setAttribute('display',color?'inline':'none');
+      if(color){wash.google.setAttribute('fill',color);wash.google.setAttribute('fill-opacity','.21');}
+      wash.x.setAttribute('display',xColor?'inline':'none');
+      wash.casing.setAttribute('display',color&&xColor?'inline':'none');
+      if(color&&xColor)path.setAttribute('stroke-width',selected?6.9:6.1);
+      if(xColor){
+        wash.stripe.setAttribute('stroke',xColor);
+        wash.x.setAttribute('fill',color?'url(#'+s.uid+code+'-hatch)':xColor);
+        wash.x.setAttribute('fill-opacity',color?'.48':'.21');
+      }
       if(!s.live&&xCountry){
         const newX=xActive&&s.newest.has(xCountry.id);
-        const xAttrs={...shapePaint('national',xActive,newX,xSelected,null,'x'),
-          ...symbolAttributes(xCountry,'national',xActive,newX,xSelected),
+        const xAttrs={...shapePaint('national',xColor,xSelected,null,'x'),
+          ...symbolAttributes(xCountry,'national',xActive,newX,xSelected,false,xRow),
           display:xActive||xSelected?'inline':'none','pointer-events':'visibleStroke'};
+        if(color&&xColor)xAttrs['stroke-width']=xSelected?3.6:2.8;
         updatePath(xPath,xAttrs);
       }else updatePath(xPath,{display:'none','pointer-events':'none'});
     }
   }
 }
 function marker(s,l,x,y,active,recent,selected,parent=s.pins) {
-  const source=feedSource(l),color=localColor[source];
-  const attrs=symbolAttributes(l,'local',active,recent,selected,s.live);
+  const source=feedSource(l),row=s.rankById.get(l.id);
+  const color=s.live?localColor[source]:rankColor(row?.rank);
+  const attrs=symbolAttributes(l,'local',active,recent,selected,s.live,row);
   const pin=el('g',{class:'tr-map-pin',transform:'translate('+x+' '+y+')',...attrs});
   pin.append(el('title',{},attrs['aria-label']));
-  if(recent&&!s.live){
-    pin.append(el('circle',{class:'tr-local-halo',r:20,fill:'url(#'+s.uid+source+'-glow)'}));
+  if(recent&&!s.live&&color){
+    pin.append(el('circle',{class:'tr-local-halo',r:12,fill:color,'fill-opacity':.14}));
     pin.append(el('circle',{class:'tr-map-pulse',r:13,fill:'none',stroke:color,'stroke-width':1.5}));
   }
-  const visible=active||s.live, radius=visible?(recent||selected?5.8:4.8):2.6;
+  const visible=Boolean(color), radius=visible?(recent||selected?6.2:5.5):2.6;
   const paint={class:'tr-core',fill:visible?color:'#687e83',stroke:visible?'#10232b':'#354b54','stroke-width':visible?1.5:1};
   if(source==='x'){
     const r=radius*1.22;
@@ -436,7 +495,8 @@ function drawInsets(s) {
   if(!['all','US'].includes(s.view)||s.interacted)return;
   if (s.live && s.detail==='country') return;
   const outlying=s.locations.filter(l=>(s.live||s.active.has(l.id))&&insetCode(l)&&(!s.live||s.detail==='local'||symbolKind(l)==='region'));
-  const codes=[...new Set(outlying.map(insetCode))];
+  const nationals=s.live?[]:[s.byCode.get('US'),s.xCountries.get('US')].filter(l=>l&&s.active.has(l.id));
+  const codes=[...new Set([...outlying.map(insetCode),...(nationals.length?['US-AK','US-HI']:[])])];
   for(const [i,code] of codes.entries()) {
     const region=s.bounds.get(code);
     const b=region.getBBox(),x=12+i*88,y=s.h-60,w=81,h=53;
@@ -444,21 +504,27 @@ function drawInsets(s) {
     const dx=x+(w-b.width*scale)/2-b.x*scale,dy=y+(h-b.height*scale)/2-b.y*scale;
     const group=el('g',{'data-inset':code});
     group.append(el('rect',{x,y,width:w,height:h,rx:4,fill:'#112b37',stroke:'#779396','stroke-width':'.75'}));
-    const surface=region.cloneNode(false);
+    const surface=region.cloneNode(true);
     surface.removeAttribute('data-code');
     surface.setAttribute('transform','translate('+dx+' '+dy+') scale('+scale+')');
-    if(surface.dataset.observed!=='true'){
-      surface.setAttribute('fill','#496367');surface.setAttribute('fill-opacity','1');
+    if(!surface.hasAttribute('data-rank')&&surface.dataset.observed!=='true'){
+      const wash=nationals.length?rankColor(s.rankById.get(nationals[0].id)?.rank):null;
+      surface.setAttribute('fill',wash||'#496367');surface.setAttribute('fill-opacity',wash?'.30':'1');
     }
     group.append(surface);
-    if(!s.live)for(const national of [s.byCode.get('US'),s.xCountries.get('US')]){
-      if(!national||!s.active.has(national.id))continue;
+    for(const national of nationals){
       const newHere=s.newest.has(national.id),selected=s.options.selectedId===national.id;
-      group.append(el('path',{
-        d:region.getAttribute('d'),transform:surface.getAttribute('transform'),'vector-effect':'non-scaling-stroke',
-        ...shapePaint('national',true,newHere,selected,null,feedSource(national)),
-        ...symbolAttributes(national,'national',true,newHere,selected),'stroke-width':1.15,'pointer-events':'visibleStroke'
-      }));
+      const row=s.rankById.get(national.id),source=feedSource(national);
+      const outline={d:region.getAttribute('d'),transform:surface.getAttribute('transform'),'vector-effect':'non-scaling-stroke'};
+      const overlap=nationals.length>1&&source==='x';
+      if(overlap)group.append(el('path',{...outline,fill:'none',stroke:'#162731','stroke-width':2.5,
+        'stroke-dasharray':'4 3','pointer-events':'none','aria-hidden':'true'}));
+      const attrs=symbolAttributes(national,'national',true,newHere,selected,false,row);
+      const nationalPath=el('path',{...outline,...shapePaint('national',rankColor(row?.rank),selected,null,source),...attrs,
+        'stroke-dasharray':source==='x'?'4 3':'none','stroke-width':overlap?1.4:nationals.length>1?3.4:2.5,
+        'pointer-events':'visibleStroke',tabindex:'-1'});
+      nationalPath.append(el('title',{},attrs['aria-label']));
+      group.append(nationalPath);
     }
     for(const l of outlying.filter(l=>insetCode(l)===code&&symbolKind(l)==='local')){
       const [px,py]=project(l.lon,l.lat);
@@ -470,10 +536,10 @@ function drawInsets(s) {
 }
 function areaText(s,p,text,font) {
   const country=p.l.kind==='country';
-  const color=country?(feedSource(p.l)==='x'?'#e2c8ff':'#c1dcff'):p.active?'#fff1d9':landLabel;
+  const color=country||p.active?'#f1f6ee':landLabel;
   const spacing=country?.9:0;
   const width=text.length*(font*.55+spacing);
-  for(const off of [3,-9,15]){
+  for(const off of country?[3,-15,21,-33]:[3,-9,15]){
     if(!reserve(s,p.x,p.y+off,width,font,'middle'))continue;
     label(s.labels,p.x,p.y+off,text,{'data-label-for':p.l.id,'text-anchor':'middle','font-size':font,
       'font-weight':p.recent||country?700:620,'letter-spacing':spacing,fill:color});
@@ -506,7 +572,8 @@ function separateLocalPairs(s,points) {
     for(const [p,offset] of [[nearest,-8],[city,8]]){
       const fromX=p.x;
       p.x+=offset;
-      s.pins.append(el('line',{x1:fromX,y1:p.y,x2:p.x,y2:p.y,stroke:localColor[feedSource(p.l)],'stroke-width':1.5,'pointer-events':'none'}));
+      const color=s.live?localColor[feedSource(p.l)]:rankColor(s.rankById.get(p.l.id)?.rank);
+      s.pins.append(el('line',{x1:fromX,y1:p.y,x2:p.x,y2:p.y,stroke:color||boundary,'stroke-width':1.5,'pointer-events':'none'}));
     }
   }
 }
@@ -514,6 +581,7 @@ function applyCamera(s) {
   const tx=s.w/2-s.cx*s.scale,ty=s.h/2-s.cy*s.scale;
   s.base.setAttribute('transform','translate('+tx+' '+ty+') scale('+s.scale+')');
   s.svg.dataset.scale=String(s.scale);
+  for(const wash of s.nationalWashes.values())wash.hatch.setAttribute('patternTransform','scale('+(1/s.scale)+')');
 }
 
 // Convert an Albers position back to spherical coordinates for the local
@@ -588,7 +656,8 @@ function draw(s,refresh=false,notify=false) {
   if(s.options.source==='both'&&!s.overview)separateLocalPairs(s,signalList);
   for(const p of signalList.filter(p=>p.kind==='local'))s.taken.push({l:p.x-5,r:p.x+5,t:p.y-5,b:p.y+5});
   const alpha=s.w<400?10:11;
-  const sorted=[...signalList].sort((a,b)=>Number(b.selected)-Number(a.selected)||Number(b.recent)-Number(a.recent)||
+  const sorted=[...signalList].sort((a,b)=>Number(b.selected)-Number(a.selected)||
+    Number(!s.live&&b.kind==='national')-Number(!s.live&&a.kind==='national')||Number(b.recent)-Number(a.recent)||
     (s.live?Number(b.kind==='region')-Number(a.kind==='region'):Number(b.kind==='local')-Number(a.kind==='local'))||
     Number(feedSource(b.l)==='x')-Number(feedSource(a.l)==='x'));
   for(const p of sorted) {
@@ -597,7 +666,7 @@ function draw(s,refresh=false,notify=false) {
       if(s.live&&p.l.kind==='metro'&&signalList.length>50&&s.scale<2&&!p.selected)continue;
       const city=feedSource(p.l)==='x';
       const suffix=city&&s.options.source==='both'&&!s.live?' · X':p.l.kind==='metro'?' metro':'';
-      placeText(s,p.x,p.y,p.l.name+suffix,{font:alpha,offset:10,color:city?'#e2cdff':'#aaeddf',weight:650,id:p.l.id});
+      placeText(s,p.x,p.y,p.l.name+suffix,{font:alpha,offset:10,color:s.live?(city?'#e2cdff':'#aaeddf'):'#f1f6ee',weight:650,id:p.l.id});
     }else {
       const name=p.kind==='national'?p.l.name.toUpperCase()+' · '+(feedSource(p.l)==='x'?'X':'GOOGLE'):p.l.id==='US-NY'?'New York State':p.l.name;
       areaText(s,p,name,p.kind==='national'?alpha:alpha+.25);
@@ -650,10 +719,11 @@ export function renderMap(svg,options={}) {
   s.byId=new Map(s.locations.map(l=>[l.id,l]));
   s.byCode=new Map(s.locations.filter(l=>feedSource(l)==='google'&&symbolKind(l)!=='local').map(l=>[l.kind==='country'?l.country:l.geo||l.id,l]));
   s.xCountries=new Map(s.locations.filter(l=>l.kind==='country'&&feedSource(l)==='x').map(l=>[l.country,l]));
+  s.rankById=options.rankById||new Map();
   s.active=new Set(options.activeIds||[]);s.newest=new Set(options.newestIds||[]);
   size(s);
   const changedView=s.view!==view||s.live!==previousMode;
   if(changedView){s.view=view;fit(s,view);}
-  svg.setAttribute('aria-label',s.live?'Browse Canadian and U.S. trend feeds. Scroll or use plus and minus to zoom from countries to regions and local feeds. Use the arrow keys to pan.':'Replay map of first sightings in Canadian and U.S. feeds.');
+  svg.setAttribute('aria-label',s.live?'Browse Canadian and U.S. trend feeds. Scroll or use plus and minus to zoom from countries to regions and local feeds. Use the arrow keys to pan.':'Topic position at the replay time in Canadian and U.S. feeds, from blue at lower positions to red at number one.');
   draw(s,true,changedView);
 }

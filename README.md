@@ -8,10 +8,10 @@ Open **offline/Trends-Radar.html** in a current browser. It opens in **Live** wi
 
 1. Click **Canada** on the map. Compare the latest national Google searches with the national X trends. Each list has its own snapshot time.
 2. From the opening map, you can also scroll in over southern Canada until provinces and states become clickable. Select **Ontario** for its Google list, then zoom closer and click **Toronto** or **Ottawa** for the city's X list. Click an X topic for example posts. Scroll out to return to broader map levels. The **+** and **−** controls also change levels.
-3. Choose the **Replay** button beside **Northern lights** or **#NorthernLights**. Press **Play**. **Overlay** shows both sources simultaneously. Scrub to **1:00 p.m. ET** to see the sample Ontario Google sighting and Toronto X sighting together.
+3. Choose the **Replay** button beside **Northern lights** or **#NorthernLights**. Select **Overlay** and scrub to **1:00 p.m. ET**. Ontario’s Google feed and Toronto’s X feed both list the topic at **#10**, so their symbols share a colour. At **2:00 p.m.** Toronto turns red at **#1**. At **3:00 p.m.** the topic drops out of Toronto’s list.
 4. Switch between **Google**, **X Trends**, and **Overlay**. All three keep the same story and time. Select a symbol or open **View all** to read its **first seen in this feed** timestamp.
 
-Each regional Google feed fills its whole province, territory, state, or district in amber. Teal circles mark Google U.S. metros. Purple diamonds mark X cities. National Google and X feeds use dashed and dotted outlines. A city and its surrounding region can light up at different times. For example, **Box office weekend** appears in Toronto on X at noon ET and Ontario on Google at 12:30 p.m. ET in the sample.
+Google regions fill their province, territory, state, or district. Circles mark Google U.S. metros and diamonds mark X cities. A national feed colours the country and highlights its perimeter. Google and X have distinct national outlines in Overlay. Selecting a place shows its feed position and observation time.
 
 ## Canadian city search interest
 
@@ -88,7 +88,9 @@ For a public archive of Google's RSS snapshots, set the GitHub Actions repositor
 
 ## Reading the replay
 
-A feed lights up when the collector first recorded the selected topic there. Poll times describe observations, and do not establish a story's origin. Scroll with the cursor over the replay map to zoom while keeping the story and clock in place. The timeline bars count new feed sightings. Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants. Distinct titles keep separate histories. All displayed times are Eastern.
+Heat follows the topic’s position in the most recent successful list at or before the replay clock. Red means first in the feed, and lower positions move toward blue. Every source uses the same rank scale. A successful poll that omits the topic clears the heat for that place. A failed poll retains the last known position and its observation time.
+
+**First seen in this feed** records the earliest sighting even after a topic drops out. The timeline bars count new locations where the collector saw the topic. Scroll over the map to zoom while keeping the story and clock in place. Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants. All times are Eastern.
 
 Run `node --test` for offline regression checks and `node scripts/build-offline.mjs` to rebuild the standalone demo. Geography sources are in **public/geo/SOURCES.txt** and artwork credits in **public/images/CREDITS.txt**.
 
