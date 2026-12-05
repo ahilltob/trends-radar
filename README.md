@@ -33,6 +33,28 @@ Open **http://127.0.0.1:3000**. No dependency installation is required. The loca
 
 From the opening map, Canada and the U.S. stay selectable for the first three typical mouse-wheel steps. The fourth reveals province and state click targets. Trackpads transition at the same magnification. Clicking a country sooner opens its national lists immediately.
 
+## Host the map on Vercel
+
+For a personal demo, Vercel Hobby serves the map and Supabase Free collects and saves its history. Supabase checks each Google feed every 15 minutes, even when the map is closed.
+
+1. Follow the [Supabase setup](supabase/README.md) to start Google collection. Google needs no API key.
+2. In a private local terminal, run the command below. It prints a new read token and its hash on separate lines.
+
+   ```sh
+   node -e "const c=require('node:crypto'), t=c.randomBytes(32).toString('base64url'); console.log(t); console.log(c.createHash('sha256').update(t).digest('hex'))"
+   ```
+
+3. Paste **only the hash** in place of `HASH` and run this in your project's Supabase SQL Editor.
+
+   ```sql
+   insert into radar_internal.reader_keys (token_hash) values (decode('HASH', 'hex'));
+   ```
+
+4. Import this GitHub repository into Vercel and use the repository root. In the project's **Environment Variables**, set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` from Supabase's **Connect** dialog. Set `RADAR_READ_TOKEN` to the first output line and mark it as sensitive. Apply all three to Production and deploy.
+5. Open the Vercel URL and choose **Collected feeds**. In **Feed status**, confirm a successful Google poll, then open Canada. **Sample data** gives you the fictional walkthrough at any time.
+
+Paid X collection starts disabled. To add hourly trends and click-to-load example posts, follow the [X setup](supabase/README.md#enable-x-when-ready).
+
 ## Connect the feeds
 
 **To collect while your laptop is off**, use the [Supabase setup](supabase/README.md). Supabase runs the timer and saves the snapshots in a private database. Start Google first. Add X after configuring its server-side bearer token and enabling paid collection. The map can read that history when you next open the Node app with `SUPABASE_URL` and `SUPABASE_SECRET_KEY` configured.
@@ -54,7 +76,7 @@ The server saves successful and failed polls in daily journals under **.radar-da
 
 Opening Live, selecting a place, and replaying a story use saved snapshots. Clicking an X topic or **View X posts** requests up to ten recent matching posts tagged in Canada or the U.S. Repeated clicks reuse the result, including an empty result, until the server restarts. These are current examples for the topic, and can be newer than the replay time.
 
-### Share a live demo
+### Alternative Node hosting
 
 Use one always-on Node.js process with outbound internet access. Start it with `npm start`, bind it with `HOST=0.0.0.0`, and use the port supplied by your host. Mount a persistent disk and point `RADAR_DATA_DIR` at its mount path so replay history survives redeploys. The standalone HTML is the offline sample.
 

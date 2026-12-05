@@ -1,4 +1,5 @@
 import { createServer } from 'node:http';
+import { fetchCachedXPosts } from './x-post-cache.mjs';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -275,6 +276,15 @@ export async function createRadarServer({
       const id = url.searchParams.get('topic');
       const title = store.xSearchTitles.get(id);
       if (!title) return json(response, 404, { error: 'This topic has no collected X trend.' });
+      if (store.externalScheduler) {
+        try {
+          const result = await fetchCachedXPosts({topicId:id, title, fetchPosts:xClient.fetchPosts,
+            request:store.request, token:env.RADAR_X_CACHE_TOKEN});
+          return json(response, 200, result);
+        } catch (error) {
+          return json(response, error.status || 502, {error:cleanError(error)});
+        }
+      }
       const cached = posts.has(id);
       if (!cached) {
         const lookup = xClient.fetchPosts(title).then(result => ({
@@ -315,7 +325,7 @@ export async function createRadarServer({
     const closed = server.listening ? new Promise(resolve => server.close(resolve)) : Promise.resolve();
     await Promise.allSettled([closed, ...running.values()]);
   }
-  return { server, close, collectGoogleOnce };
+  return { server, handle, close, collectGoogleOnce };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {

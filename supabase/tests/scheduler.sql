@@ -60,3 +60,5 @@ begin
 end;
 $test$;
 rollback;
+
+\ir x-post-cache.sql

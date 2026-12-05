@@ -49,3 +49,20 @@ select radar_internal.stop_collection();
 ```
 
 The database generates its scheduler credential in Supabase Vault. The Node app's server can read the journal with the Supabase server-side credentials described in the project README. The standalone HTML keeps its bundled sample.
+
+### Optional hosted X example posts
+
+Google-only hosting needs no X settings. For paid example posts, put `X_PAID_COLLECTION_ENABLED=true` and `X_BEARER_TOKEN` in the web server's private environment as well. Generate a separate cache credential on your computer:
+
+```sh
+node -e "const c=require('node:crypto'); const t=c.randomBytes(32).toString('base64url'); console.log('Server token',t); console.log('Database hash',c.createHash('sha256').update(t).digest('hex'))"
+```
+
+Save the server token as the private `RADAR_X_CACHE_TOKEN` environment variable. Register only the database hash in the Supabase SQL Editor:
+
+```sql
+insert into radar_internal.x_cache_keys(token_hash)
+values (decode('YOUR_64_CHARACTER_DATABASE_HASH','hex')) on conflict do nothing;
+```
+
+An explicit click can now retrieve up to ten posts for a previously collected X topic. All web server instances reuse its saved result, including an empty list. A network failure after dispatch can leave a lookup awaiting review. The server retains that claim to prevent duplicate paid reads. Check the outcome in X before clearing a specific claim for a new paid attempt. The private `radar_internal.x_post_cache` table can be cleared by the operator after the demo.

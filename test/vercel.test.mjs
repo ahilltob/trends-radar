@@ -1,0 +1,65 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import live from '../api/live.js';
+import status from '../api/status.js';
+import posts from '../api/x/posts.js';
+
+async function invoke(route, url, method = 'GET') {
+  const result = {};
+  await route({ method, url, headers: { host: 'radar.example' } }, {
+    setHeader() {},
+    writeHead(code, headers) { Object.assign(result, { code, headers }); },
+    end(body) { result.body = JSON.parse(body); }
+  });
+  return result;
+}
+
+test('Vercel API routes use the private reader and recover after a failed cold start', async t => {
+  const settings = {
+    SUPABASE_URL: 'https://radar.example', SUPABASE_PUBLISHABLE_KEY: 'sb_publishable_fixture',
+    RADAR_READ_TOKEN: 'r'.repeat(43), X_PAID_COLLECTION_ENABLED: 'false', X_BEARER_TOKEN: 'fixture',
+    SUPABASE_SECRET_KEY: 'sb_secret_never_used'
+  };
+  for (const [key, value] of Object.entries(settings)) {
+    const prior = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (prior === undefined) delete process.env[key]; else process.env[key] = prior; });
+  }
+
+  const time = new Date().toISOString();
+  const event = { type: 'feed', source: 'google', locationId: 'CA', time, rows: [{ title: 'Northern lights' }] };
+  let unavailable = true;
+  const calls = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    calls.push({ url: String(url), options });
+    if (unavailable) return new Response(null, { status: 503 });
+    const { after_seq } = JSON.parse(options.body);
+    return Response.json(after_seq === 0 ? [{ seq: 1, payload: event }] : []);
+  });
+
+  delete process.env.RADAR_READ_TOKEN;
+  assert.equal((await invoke(live, '/api/live')).code, 503);
+  assert.equal(calls.length, 0);
+  process.env.RADAR_READ_TOKEN = settings.RADAR_READ_TOKEN;
+  assert.equal((await invoke(live, '/api/live')).code, 503);
+  unavailable = false;
+
+  const result = await invoke(live, '/api/live');
+  assert.equal(result.code, 200);
+  assert.equal(result.headers['Cache-Control'], 'no-store');
+  assert.equal(result.body.mode, 'live');
+  assert.equal(result.body.observations[0].time, time);
+  assert.equal(result.body.latestFeeds[0].rows[0].title, 'Northern lights');
+  assert.equal((await invoke(status, '/api/status')).body.google.intervalMinutes, 15);
+  assert.equal((await invoke(live, '/api/live', 'POST')).code, 405);
+  const disabled = await invoke(posts, '/api/x/posts?topic=example');
+  assert.equal(disabled.code, 503);
+  assert.match(disabled.body.error, /paid X collection is off/i);
+  for (const { url, options } of calls) {
+    assert.equal(url, 'https://radar.example/rest/v1/rpc/read_trends_radar_events');
+    assert.equal(options.method, 'POST');
+    const headers = new Headers(options.headers);
+    assert.equal(headers.get('apikey'), settings.SUPABASE_PUBLISHABLE_KEY);
+    assert.equal(headers.get('x-radar-read-token'), settings.RADAR_READ_TOKEN);
+  }
+});

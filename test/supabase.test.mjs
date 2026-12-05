@@ -14,6 +14,45 @@ test('cloud settings require a complete server-only connection', () => {
   assert.throws(()=>createSupabaseStore({...credentials,SUPABASE_URL:'http://radar.example'}),/HTTPS/);
 });
 
+const reader = {
+  SUPABASE_URL:'https://radar.example',
+  SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',
+  RADAR_READ_TOKEN:'r'.repeat(43)
+};
+
+test('scoped cloud reader can only call the paginated read RPC, even if another key is present', async () => {
+  const cursors = [];
+  const store = createSupabaseStore({...credentials,...reader}, async (url, options) => {
+    assert.equal(url.pathname, '/rest/v1/rpc/read_trends_radar_events');
+    assert.equal(url.search, '');
+    assert.equal(options.method, 'POST');
+    assert.equal(options.headers.apikey, reader.SUPABASE_PUBLISHABLE_KEY);
+    assert.equal(options.headers['x-radar-read-token'], reader.RADAR_READ_TOKEN);
+    assert.equal(options.headers.Authorization, undefined);
+    const params = JSON.parse(options.body);
+    assert.deepEqual(Object.keys(params), ['after_seq']);
+    cursors.push(params.after_seq);
+    return Response.json(params.after_seq === 0 ? [{seq:7,payload:event}] : []);
+  });
+  await store.load();
+  assert.equal(store.report().latestFeeds[0].rows[0].title, 'Aurora');
+  await assert.rejects(store.record(event), /read-only/);
+  assert.deepEqual(cursors, [0,7]);
+});
+
+test('partial or rejected reader credentials never fall back to privileged access', async () => {
+  assert.throws(()=>createSupabaseStore({...credentials,RADAR_READ_TOKEN:reader.RADAR_READ_TOKEN}),/together/);
+  assert.throws(()=>createSupabaseStore({...reader,RADAR_READ_TOKEN:'short'}),/format/);
+  assert.throws(()=>createSupabaseStore({...reader,SUPABASE_PUBLISHABLE_KEY:credentials.SUPABASE_SECRET_KEY}),/publishable/);
+  const calls = [];
+  const store = createSupabaseStore(reader, async url=>{
+    calls.push(url.pathname);
+    return new Response('Upstream echo: ' + reader.RADAR_READ_TOKEN,{status:403});
+  });
+  await assert.rejects(store.load(), error=>error.message.includes('403') && !error.message.includes(reader.RADAR_READ_TOKEN));
+  assert.deepEqual(calls, ['/rest/v1/rpc/read_trends_radar_events']);
+});
+
 test('Supabase journal tails stable sequence pages and uses the restricted append RPC', async () => {
   const journal = [{seq:1,payload:event}];
   const queried = [];
