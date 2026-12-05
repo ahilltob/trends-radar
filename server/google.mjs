@@ -26,7 +26,7 @@ function safeUrl(value) {
 
 // The RSS feed's Google namespace adds news headlines and approximate volume
 // beneath each item. Read only direct item fields, never news headlines as trends.
-export function parseGoogleFeed(xml, geo) {
+export function parseGoogleFeed(xml, geo, { requireSelfGeo = false } = {}) {
   const malformed = () => new Error(`Google returned invalid RSS for ${geo}.`);
   if (typeof xml !== 'string' || xml.length > 2_000_000) throw malformed();
   const tokens = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/(\w[\w:.-]*)\s*>|<(\w[\w:.-]*)((?:[^'"<>]|"[^"]*"|'[^']*')*)>|([^<]+)/gy;
@@ -38,6 +38,7 @@ export function parseGoogleFeed(xml, geo) {
   let fieldText;
   let hasChannel = false;
   let hasRoot = false;
+  let identified = false;
 
   function closeElement(name) {
     if (stack.at(-1) !== name) throw malformed();
@@ -78,6 +79,7 @@ export function parseGoogleFeed(xml, geo) {
           if (feedGeo && feedGeo.toUpperCase() !== geo) {
             throw new Error(`Google returned the ${feedGeo} feed for ${geo}.`);
           }
+          if (feedGeo) identified = true;
         }
       }
       stack.push(opening);
@@ -90,6 +92,7 @@ export function parseGoogleFeed(xml, geo) {
     }
   }
   if (stack.length || !hasChannel) throw malformed();
+  if (requireSelfGeo && !identified) throw new Error(`Google RSS did not confirm the geography for ${geo}.`);
   return results;
 }
 
@@ -100,6 +103,7 @@ export async function fetchGoogleLocation(location, fetchImpl = fetch) {
   url.searchParams.set('geo', geo);
   const response = await fetchImpl(url, {
     headers: { Accept: 'application/rss+xml, application/xml, text/xml' },
+    redirect: 'error',
     signal: AbortSignal.timeout(10_000)
   });
   if (!response.ok) {
@@ -113,5 +117,5 @@ export async function fetchGoogleLocation(location, fetchImpl = fetch) {
     await response.body?.cancel();
     throw error;
   }
-  return parseGoogleFeed(await response.text(), geo);
+  return parseGoogleFeed(await response.text(), geo, { requireSelfGeo: location.kind !== 'country' });
 }

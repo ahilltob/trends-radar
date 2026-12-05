@@ -1,0 +1,73 @@
+name: Collect Google trends
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/collect-google.yml
+      - scripts/collect-google.mjs
+      - server/google.mjs
+  schedule:
+    - cron: '6,21,36,51 * * * *'
+
+permissions: {}
+concurrency:
+  group: radar-google-collection
+  cancel-in-progress: false
+
+jobs:
+  collect:
+    if: github.ref == 'refs/heads/main' && (github.event_name != 'schedule' || (vars.RADAR_PUBLISH_GOOGLE || 'false') == 'true')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      contents: write
+    env:
+      PUBLISH_GOOGLE: ${{ vars.RADAR_PUBLISH_GOOGLE || 'false' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Open the public data branch
+        if: env.PUBLISH_GOOGLE == 'true'
+        shell: bash
+        run: |
+          history="$RUNNER_TEMP/radar-history"
+          if git ls-remote --exit-code --heads origin refs/heads/radar-data > /dev/null; then
+            git fetch --no-tags --depth=1 origin refs/heads/radar-data
+            git worktree add --detach "$history" FETCH_HEAD
+          else
+            test "$?" -eq 2
+            git worktree add --detach "$history" HEAD
+            git -C "$history" switch --orphan radar-data
+          fi
+
+      - name: Read Google Trending Now
+        id: collect
+        shell: bash
+        run: |
+          if [[ "$PUBLISH_GOOGLE" == 'true' ]]; then
+            node scripts/collect-google.mjs "$RUNNER_TEMP/radar-history/google"
+          else
+            node scripts/collect-google.mjs
+          fi
+
+      - name: Save journals to radar-data
+        if: env.PUBLISH_GOOGLE == 'true'
+        shell: bash
+        run: |
+          cd "$RUNNER_TEMP/radar-history"
+          git add -- google
+          if ! git diff --cached --quiet; then
+            git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' commit --quiet -m "Record Google Trending Now snapshots"
+            git push origin HEAD:refs/heads/radar-data
+          fi
+
+      - name: Check Google returned at least one feed
+        if: steps.collect.outputs.no_success == 'true'
+        run: |
+          echo 'Google returned no verified feed during this run.'
+          exit 1

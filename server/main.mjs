@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { X_CITIES, X_LOCATIONS, createXClient } from './x.mjs';
 import { GOOGLE_LOCATIONS, fetchGoogleLocation } from './google.mjs';
 import { RadarStore } from './store.mjs';
+import { createSupabaseStore, supabaseConfigured } from './supabase.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const publicDir = path.join(root, 'public');
@@ -55,7 +56,7 @@ function cleanError(error) {
 
 export async function createRadarServer({
   env = process.env,
-  store = new RadarStore(path.resolve(root, env.RADAR_DATA_DIR || '.radar-data')),
+  store = supabaseConfigured(env) ? createSupabaseStore(env) : new RadarStore(path.resolve(root, env.RADAR_DATA_DIR || '.radar-data')),
   googleLocations = GOOGLE_LOCATIONS,
   readGoogle = fetchGoogleLocation,
   xClient = createXClient({ enabled: enabledFlag(env.X_PAID_COLLECTION_ENABLED), token: env.X_BEARER_TOKEN })
@@ -101,14 +102,21 @@ export async function createRadarServer({
     const lastSuccessAt = health.reduce((latest, place) =>
       place.lastSuccessAt && (!latest || place.lastSuccessAt > latest) ? place.lastSuccessAt : latest, null);
     let state = current ? 'collecting' : previous?.state || 'waiting';
+    let active = enabled[source];
+    if (store.externalScheduler) {
+      const lastAttempt = Date.parse(previous?.time || lastSuccessAt);
+      active = Number.isFinite(lastAttempt) && Date.now() - lastAttempt < 2 * minutes[source] * 60_000;
+      if (!active) state = Number.isFinite(lastAttempt) ? 'stale' : 'waiting';
+    } else if (!active) {
+      state = source === 'x' && xOptIn && !xHasKey ? 'needs-key' : 'off';
+    }
     if (storageErrors[source]) state = 'error';
-    if (!enabled[source]) state = source === 'x' && xOptIn && !xHasKey ? 'needs-key' : 'off';
     return {
-      enabled: enabled[source], configured: source === 'google' || xHasKey,
+      enabled: active, configured: source === 'google' || xHasKey || Boolean(store.externalScheduler && previous),
       state, intervalMinutes: minutes[source],
       locationCount: source === 'google' ? locationsGoogle.length : store.currentXLocations.length,
       lastStartedAt: last.startedAt ?? null, lastCompletedAt: previous?.completedAt ?? null,
-      lastSuccessAt, nextPollAt: nextRun[source],
+      lastSuccessAt, nextPollAt: store.externalScheduler ? (active ? previous?.nextScheduledAt ?? null : null) : nextRun[source],
       successfulLocations: last.ok ?? 0, failedLocations: last.failed ?? 0,
       skippedLocations: last.skipped ?? 0, lastError: storageErrors[source] || last.error || null,
       ...(source === 'x' ? {
@@ -138,7 +146,7 @@ export async function createRadarServer({
     }, delay));
   }
 
-  async function poll(source) {
+  async function poll(source, repeat = true) {
     const startedAt = isoNow();
     const summary = { startedAt, ok: 0, failed: 0, skipped: 0, error: null };
     if (source === 'google') summary.googleCoverage = googleCoverage;
@@ -205,8 +213,25 @@ export async function createRadarServer({
       storageErrors[source] = 'Could not save the collection journal: ' + cleanError(error);
     } finally {
       progress[source] = null;
-      schedule(source, scheduledTime);
+      if (repeat) schedule(source, scheduledTime);
     }
+  }
+
+  // The cloud job invokes a single cycle without starting an HTTP listener.
+  async function collectGoogleOnce() {
+    if (!enabled.google) throw new Error('Google collection is disabled.');
+    const last = store.cycles.google;
+    const interval = minutes.google * 60_000;
+    const now = Date.now();
+    const start = Date.parse(last?.startedAt);
+    const next = Date.parse(last?.nextScheduledAt);
+    if (last?.completedAt && (
+      Math.floor(start / interval) === Math.floor(now / interval)
+      || (next > start + interval && next > now)
+    )) return {due:false};
+    await poll('google', false);
+    if (storageErrors.google) throw new Error(storageErrors.google);
+    return {due:true, ...sourceStatus('google')};
   }
 
   async function handle(request, response) {
@@ -221,6 +246,10 @@ export async function createRadarServer({
       if (/[\\\x00]/.test(pathname)) throw new Error();
     } catch {
       return json(response, 400, { error: 'Invalid path.' });
+    }
+    if (store.externalScheduler && ['/api/status', '/api/live', '/api/x/posts'].includes(pathname)) {
+      try { await store.refresh(); }
+      catch (error) { return json(response, 503, {error:cleanError(error)}); }
     }
     if (pathname === '/api/status') return json(response, 200, status());
     if (pathname === '/api/live') {
@@ -273,6 +302,7 @@ export async function createRadarServer({
     });
   });
   server.once('listening', () => {
+    if (store.externalScheduler) return;
     for (const source of ['google', 'x']) {
       const last = store.cycles[source];
       const when = Date.parse(last?.nextScheduledAt) || (Date.parse(last?.startedAt) + minutes[source] * 60000) || Date.now();
@@ -285,7 +315,7 @@ export async function createRadarServer({
     const closed = server.listening ? new Promise(resolve => server.close(resolve)) : Promise.resolve();
     await Promise.allSettled([closed, ...running.values()]);
   }
-  return { server, close };
+  return { server, close, collectGoogleOnce };
 }
 
 if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
