@@ -1,0 +1,384 @@
+import { icon, stampIcons } from './icons.mjs';
+import { SAMPLE, SAMPLE_POSTS } from './sample.mjs';
+import { mountLive } from './live.mjs';
+import { renderMap, zoomMap, resetMap, focusMap } from './map.mjs';
+
+const $ = id => document.getElementById(id);
+const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
+const offlineFile = location.protocol === 'file:' || Boolean(globalThis.TRENDS_RADAR_OFFLINE);
+const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const stepMs = 15 * 60_000;
+const dateFmt = new Intl.DateTimeFormat('en-US', {timeZone:'America/Toronto',weekday:'short',month:'short',day:'numeric',year:'numeric'});
+const shortDate = new Intl.DateTimeFormat('en-US', {timeZone:'America/Toronto',month:'short',day:'numeric'});
+const timeFmt = new Intl.DateTimeFormat('en-US', {timeZone:'America/Toronto',hour:'numeric',minute:'2-digit'});
+const tickFmt = new Intl.DateTimeFormat('en-US', {timeZone:'America/Toronto',hour:'numeric'});
+const formatTime = t => timeFmt.format(new Date(t));
+const formatDate = t => dateFmt.format(new Date(t));
+const kindNames = {country:'Country',province:'Province',territory:'Territory',state:'State',district:'District',metro:'U.S. metro',city:'City'};
+const state = {data:SAMPLE,view:'live',source:'both',topicId:'aurora',now:Date.parse(SAMPLE.initialTime),start:Date.parse(SAMPLE.start),
+  end:Date.parse(SAMPLE.end),country:'all',level:'all',selectedId:null,speed:1,playing:false,search:''};
+let frame = [], places = [], replayRows = [], locationIndex = new Map(), interval, liveRefresh, modeVersion = 0, dialogVersion=0;
+const postCache = new Map();
+const sortedObs = data => data.observations.slice().sort((a,b)=>Date.parse(a.time)-Date.parse(b.time));
+let observations=sortedObs(SAMPLE);
+const activeTopic = () => state.data.topics.find(topic=>topic.id === state.topicId);
+const sourceTitle = {google:'Google Trends', x:'X Trends', both:'Google + X'};
+const sourceName = () => sourceTitle[state.source];
+const levelKinds = {
+  all: null, region: ['province','territory','state','district'], country: ['country'], metro: ['metro'], city: ['city'],
+};
+let liveController;
+
+const isSample = () => state.data.mode==='sample';
+const countryName = country => country === 'CA' ? 'Canada' : 'United States';
+function pause() { clearInterval(interval); state.playing=false; renderPlay(); }
+function renderPlay() {
+  $('play').innerHTML=icon(state.playing?'pause':'play',14)+'<span>'+(state.playing?'Pause':'Play')+'</span>';
+  $('play').setAttribute('aria-label',state.playing?'Pause replay':'Play replay');
+  $('play').disabled=!state.data.observations.length || state.end<=state.start;
+}
+function startClock() {
+  clearInterval(interval);
+  interval=setInterval(()=>{
+    state.now=Math.min(state.end,state.now+stepMs);
+    renderFrame();
+    if(state.now>=state.end) pause();
+  },1200/state.speed);
+}
+function showMenu(id,button) {
+  const opening=$(id).hidden; closeMenus();
+  $(id).hidden=!opening; $(button).setAttribute('aria-expanded',String(opening));
+}
+function closeMenus(){
+  for (const [id,button] of [['mode-menu','mode-button'],['geo-menu','geo-button']]) {$(id).hidden=true;$(button).setAttribute('aria-expanded','false');}
+}
+function modal(title,html) {
+  pause(); closeMenus(); dialogVersion++;
+  $('dialog-title').textContent=title; $('dialog-content').innerHTML=html;
+  if(!$('dialog').open) $('dialog').showModal();
+  return dialogVersion;
+}
+function closeDialog() { dialogVersion++; if($('dialog').open) $('dialog').close(); }
+async function readApi(path) {
+  const response=await fetch(path,{cache:'no-store',signal:AbortSignal.timeout(18_000)});
+  if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('The local collector is unavailable. Start the Node server from the project folder.');
+  const data=await response.json(); if(!response.ok) throw new Error(data.error || 'The request could not be completed.');
+  return data;
+}
+function updateLocations() {
+  locationIndex=new Map(state.data.locations.map(loc=>[loc.id,loc]));
+  const level=levelKinds[state.level];
+  const recordedIds = new Set(observations.map(row=>row.locationId));
+  places=state.data.locations.filter(loc=>
+    (state.source==='both' || loc.source===state.source) &&
+    (state.country==='all' || loc.country===state.country) &&
+    (!level || level.includes(loc.kind)) &&
+    (!['unsupported','unverified'].includes(loc.directoryStatus) || recordedIds.has(loc.id))
+  );
+  const ids=new Set(places.map(loc=>loc.id));
+  replayRows=observations.filter(row=>row.topicId===state.topicId && ids.has(row.locationId));
+  if(!ids.has(state.selectedId)) state.selectedId=null;
+}
+function renderFeedSelect() {
+  const options = [['all','All feed levels'],['country','Countries']];
+  if(state.source!=='x') {
+    options.push(['region','States, provinces & territories']);
+    if(state.country!=='CA') options.push(['metro','U.S. metros']);
+  }
+  if(state.source!=='google') options.push(['city','X cities']);
+  $('level').innerHTML=options.map(([value,label])=>'<option value="'+value+'">'+label+'</option>').join('');
+  $('level').value=state.level;
+  const country=state.country==='all'?'Canada + U.S.':countryName(state.country);
+  const levelText={all:'',region:' · Regions',country:' · Countries',metro:' · Metros',city:' · Cities'};
+  $('geo-label').textContent=country+levelText[state.level];
+  for(const b of document.querySelectorAll('[data-country]')) b.classList.toggle('chosen',b.dataset.country===state.country);
+  $('feed-jump').innerHTML='<option value="">Find a feed…</option>'+[...places].sort((a,b)=>a.name.localeCompare(b.name)).map(loc=>
+    '<option value="'+esc(loc.id)+'">'+esc(loc.name)+' · '+esc(kindNames[loc.kind])+' · '+esc(sourceTitle[loc.source])+'</option>').join('');
+}
+function renderStories() {
+  const topic=activeTopic();
+  $('mobile-topic').textContent=topic?.title || '';
+  $('story-count').textContent=state.data.topics.length;
+  if(topic) {
+    const image=topic.image?'<img src="'+esc(asset(topic.image))+'" alt="">':'';
+    const extra=topic.category || 'Collected trend';
+    $('feature-wrap').innerHTML='<div class="featured">'+image+'<span class="selected-label">'+icon('check',11)+'Selected story</span><div><h3>'+esc(topic.title)+'</h3><p>'+esc(extra)+'</p></div></div>';
+    if(state.source!=='google' && observations.some(row=>row.topicId===topic.id && row.source==='x' && Date.parse(row.time)<=state.now)){
+      $('feature-wrap').insertAdjacentHTML('beforeend','<button class="posts-action" id="view-posts">'+icon('message',14)+'View X posts</button>');
+      $('view-posts').onclick=()=>viewPosts(topic.id);
+    }
+  } else $('feature-wrap').innerHTML='<p class="empty">Stories appear here after a feed is collected.</p>';
+  const rows=state.data.topics.filter(t=>t.id!==state.topicId && t.title.toLowerCase().includes(state.search.toLowerCase()));
+  $('story-list').innerHTML=rows.map(t=>{
+    const image=t.image?'<img src="'+esc(asset(t.image.replace(/\.jpg$/,'-thumb.jpg')))+'" alt="">':'<span class="image-fallback">'+icon('activity',19)+'</span>';
+    return '<button class="story-row" data-topic="'+esc(t.id)+'">'+image+'<span><b>'+esc(t.title)+'</b><small>'+esc(t.category || 'Collected trend')+'</small></span>'+icon('right',16)+'</button>';
+  }).join('') || (state.search?'<p class="empty">No matching stories.</p>':'');
+}
+function makeHistogram() {
+  const bucketCount=Math.min(46,Math.floor((state.end-state.start)/stepMs)+1);
+  const bins=Array(Math.max(1,bucketCount)).fill(0); const range=Math.max(stepMs,state.end-state.start);
+  for(const row of replayRows){ const i=Math.round((Date.parse(row.time)-state.start)/range*(bins.length-1)); if(i>=0&&i<bins.length) bins[i]++; }
+  const max=Math.max(1,...bins);
+  $('histogram').innerHTML=bins.map((n,i)=>'<i class="'+(state.start+range*i/Math.max(1,bins.length-1)<=state.now?'past':'')+'" style="height:'+(n?Math.round(30+70*n/max):12)+'%"></i>').join('');
+}
+function feedMark(loc) {
+  const scope = loc.source==='x' ? (loc.kind==='country'?'x-country':'x-city')
+    : loc.kind==='country' ? 'national' : loc.kind==='metro' ? 'local' : 'region';
+  return '<i class="feed-mark '+scope+'" aria-hidden="true"></i>';
+}
+function renderLegend() {
+  const google = state.source !== 'x', x = state.source !== 'google';
+  const level = state.level;
+  $('legend-region').hidden = !google || !['all','region'].includes(level);
+  $('legend-national').hidden = !google || !['all','country'].includes(level);
+  $('legend-x-country').hidden = !x || !['all','country'].includes(level);
+  $('legend-local').hidden = !google || !['all','metro'].includes(level) || state.country === 'CA';
+  $('legend-x-city').hidden = !x || !['all','city'].includes(level);
+  $('region-label').textContent = ({all:'Google region', CA:'Google province / territory', US:'Google state / district'})[state.country];
+}
+function drillLevel(loc) {
+  if(loc.source!=='google')return null;
+  if(loc.kind==='country')return 'region';
+  if(['state','district'].includes(loc.kind) && state.data.locations.some(
+    place=>place.kind==='metro' && place.regionIds?.includes(loc.id)
+  ))return 'metro';
+  return null;
+}
+function renderSelection(){
+  const loc=locationIndex.get(state.selectedId);
+  if(!loc){$('map-detail').hidden=true;return;}
+  const hit=frame.find(row=>row.locationId===loc.id);
+  const health=state.data.availability?.find(r=>r.source===loc.source && r.locationId===loc.id);
+  let detail=hit?'First seen in this feed · '+shortDate.format(new Date(hit.time))+' at '+formatTime(hit.time)+' ET':'No sighting by this time';
+  if(!hit&&health?.state==='error') detail+=' · Latest poll failed';
+  const level=drillLevel(loc);
+  const action=level==='region'?'Explore regional feeds':level==='metro'?'Explore metro feeds':'Zoom to feed';
+  $('map-detail').innerHTML='<button class="icon-btn" data-detail-close aria-label="Dismiss location">'+icon('close',14)+'</button><strong>'+esc(loc.name)+'</strong><span>'+esc(sourceTitle[loc.source])+' · '+esc(kindNames[loc.kind])+' · '+esc(countryName(loc.country))+'</span><div>'+esc(detail)+'</div><button class="text-btn" data-focus>'+action+'</button>';
+  $('map-detail').hidden=false;
+}
+function selectPlace(id,focus=false){
+  const loc=locationIndex.get(id); if(!loc)return;
+  state.selectedId=id;
+  renderFrame();
+  if(focus)focusMap($('map'),loc);
+}
+function renderFrame(){
+  frame=replayRows.filter(row=>Date.parse(row.time)<=state.now);
+  const activeIds=new Set(frame.map(row=>row.locationId));
+  const newestIds=new Set(frame.filter(row=>Date.parse(row.time)>state.now-stepMs).map(row=>row.locationId));
+  renderMap($('map'),{mode:'replay',locations:places,activeIds,newestIds,source:state.source,selectedId:state.selectedId,onSelect:id=>selectPlace(id),view:state.country});
+  const googleCount=frame.filter(row=>row.source==='google').length;
+  $('map-count').textContent=state.source==='both' ? googleCount+' Google · '+(frame.length-googleCount)+' X'
+    : activeIds.size+' '+(activeIds.size===1?'feed':'feeds')+' seen';
+  $('scrubber').max=Math.ceil((state.end-state.start)/stepMs);
+  $('scrubber').value=Math.ceil((state.now-state.start)/stepMs);
+  $('scrubber').style.setProperty('--pct',((state.now-state.start)/Math.max(1,state.end-state.start)*100)+'%');
+  $('scrubber').setAttribute('aria-valuetext',formatDate(state.now)+' '+formatTime(state.now)+' Eastern');
+  $('scrubber').disabled=!observations.length;
+  $('time').innerHTML=esc(formatTime(state.now))+'<small>ET</small>';
+  $('date').textContent=formatDate(state.now);
+  const span=state.end-state.start;
+  $('time-ticks').innerHTML=[0,.2,.4,.6,.8,1].map(value=>{const t=new Date(state.start+span*value);
+    return '<span>'+esc(span>48*3600000?shortDate.format(t):(t.getUTCMinutes()===0?tickFmt.format(t):formatTime(t)))+'</span>';}).join('');
+  makeHistogram();
+  const newest=[...frame].reverse();
+  $('sightings').innerHTML=newest.slice(0,5).map(row=>{const loc=locationIndex.get(row.locationId);
+    return '<button class="sighting" data-place="'+esc(loc.id)+'">'+feedMark(loc)+'<span class="locname">'+esc(loc.name)+'</span><small>'+esc((loc.source==='google'?'Google':'X')+' · '+kindNames[loc.kind])+'</small><time>'+esc(formatTime(row.time))+'</time></button>';
+  }).join('') || '<p class="empty">'+(!observations.length?'Waiting for live collection.':'No sightings by this time.')+'</p>';
+  $('show-all').disabled=!newest.length;
+  renderSelection();
+  if(state.source!=='google') {
+    const canShow=observations.some(row=>row.topicId===state.topicId && row.source==='x' && Date.parse(row.time)<=state.now);
+    if(canShow!==Boolean($('view-posts'))) renderStories();
+  }
+}
+function render() {
+  const browsing=state.view==='live';
+  $('live-view').hidden=!browsing;
+  $('replay-view').hidden=browsing;
+  for(const view of ['live','replay']){
+    const tab=$('nav-'+view);
+    tab.classList.toggle('current',state.view===view);
+    if(state.view===view)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');
+  }
+  document.title='Trends Radar | '+(browsing?'Live map':'Replay explorer');
+  $('view-title').textContent=browsing?'Live map':'Replay explorer';
+  $('view-description').textContent=browsing
+    ? 'Explore the latest Google searches and X conversations across Canada and the U.S.'
+    : 'Pick a story and replay its first sightings on Google and X.';
+  $('mode-label').textContent=isSample()?'Sample data':'Collected feeds';
+  $('mode-button').classList.toggle('live',!isSample());
+  for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('chosen',b.dataset.mode===state.data.mode);
+  $('footer-status').textContent=isSample()?'Sample data · Fictional feed snapshots':'Collected data · Saved feed snapshots';
+  if(browsing){
+    document.documentElement.style.setProperty('--accent','#9de3cb');
+    document.documentElement.style.setProperty('--accent-rgb','157,227,203');
+    liveController?.update(state.data);
+    return;
+  }
+  for(const source of ['google','x','both'])$(source+'-tab').setAttribute('aria-pressed',String(state.source===source));
+  document.documentElement.style.setProperty('--accent',state.source==='x'?'#c19cec':'#9de3cb');
+  document.documentElement.style.setProperty('--accent-rgb',state.source==='x'?'193,156,236':'157,227,203');
+  updateLocations();renderFeedSelect();renderLegend();renderStories();renderFrame();renderPlay();
+}
+function setView(view) {
+  closeMenus();closeDialog();
+  if(view==='live')pause();
+  state.view=view;
+  render();
+  window.scrollTo({top:0,behavior:'instant'});
+}
+function replayTopic(topicId) {
+  if(!state.data.topics.some(topic=>topic.id===topicId))return;
+  pause();
+  state.source='both';state.topicId=topicId;state.country='all';state.level='all';state.selectedId=null;
+  state.search='';$('story-search').value='';
+  const first=observations.find(row=>row.topicId===topicId);
+  if(first)state.now=Math.min(state.end,state.start+Math.ceil((Date.parse(first.time)-state.start)/stepMs)*stepMs);
+  setView('replay');
+  resetMap($('map'));
+}
+const collectorInstructions='<p>In the project folder, copy <code>.env.example</code> to <code>.env</code>. Set <code>GOOGLE_LIVE_ENABLED=true</code> for Google. To authorize paid X reads, add your server-side <code>X_BEARER_TOKEN</code> and set <code>X_PAID_COLLECTION_ENABLED=true</code>. Restart the server with <code>node server/main.mjs</code>.</p>';
+function showStatusBody(status) {
+  const info=offlineFile?'This edition includes Live and Replay with bundled sample data. Run the local server for collected feeds.':'The local server records when each topic first appears in a feed. The sample replay stays available offline.';
+  let html='<p>'+info+'</p>';
+  for(const [source,name,cadence] of [['google','Google Trends','Every 15 minutes'],['x','X Trends','Hourly']]){
+    const detail=status?.[source];
+    const scopes=source==='google'?'Countries, provinces, territories, states, D.C., and 13 U.S. metros':'Verified country and city feeds in Canada and the U.S.';
+    html+='<div class="status-row"><strong>'+icon(source,16)+name+'<span class="state">'+esc(detail?.state || (offlineFile?'Offline edition':'Unavailable'))+'</span></strong><small>'+scopes+' · '+cadence+'</small>';
+    if(detail?.enabled)html+='<small>'+detail.successfulLocations+' successful · '+detail.failedLocations+' failed · '+detail.skippedLocations+' skipped</small>';
+    if(detail?.lastSuccessAt)html+='<small>Last success '+esc(formatDate(detail.lastSuccessAt))+' at '+esc(formatTime(detail.lastSuccessAt))+' ET</small>';
+    if(detail?.lastError) html+='<small>'+esc(detail.lastError)+'</small>';
+    if(detail?.unconfirmedCountries?.length)html+='<small>Unconfirmed national feeds: '+esc(detail.unconfirmedCountries.join(', '))+'</small>';
+    if(detail?.unconfirmedCities?.length)html+='<small>Unavailable in location list: '+esc(detail.unconfirmedCities.join(', '))+'</small>';
+    html+='</div>';
+  }
+  return html+'<details><summary>Local setup</summary>'+collectorInstructions+'</details>';
+}
+async function showStatus() {
+  const version=modal('Feed status',offlineFile?showStatusBody(null):'<p>Checking the local collector…</p>');
+  if(offlineFile)return;
+  try{const status=await readApi('/api/status');if(dialogVersion===version)$('dialog-content').innerHTML=showStatusBody(status);}
+  catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>'+showStatusBody(null);}
+}
+function showGuide(){
+  modal('Tuesday demo guide','<ol><li>In <strong>Live</strong>, open <strong>Canada</strong> to compare its national Google and X lists. Each list shows its latest snapshot time. You can also scroll in from the opening map to reveal provinces and states.</li><li>Click <strong>Ontario</strong> for provincial searches. Zoom closer and click <strong>Toronto</strong> or <strong>Ottawa</strong> for its city feed. Scroll out to return to a wider view. Click an X topic to see example posts.</li><li>Choose <strong>Replay</strong> beside a topic. Press <strong>Play</strong> in <strong>Overlay</strong> to see Google and X together. You can switch layers or scrub the shared clock.</li></ol><p>Amber areas show regional Google feeds. Teal circles show U.S. Google metros, and purple diamonds show X cities. Dashed and dotted national outlines identify the two country feeds. Each highlight records when the topic was <strong>first seen in this feed</strong>.</p><p>Sample snapshots and posts are fictional. All times are Eastern.</p>');
+}
+async function viewPosts(topicId){
+  const topic=state.data.topics.find(item=>item.id===topicId); if(!topic)return;
+  const sample=isSample();const key=state.data.mode+'|'+topic.id;
+  const version=modal(topic.title,'<p>Loading posts…</p>');
+  try{
+    if(!postCache.has(key))postCache.set(key,sample?Promise.resolve({posts:SAMPLE_POSTS[topic.id] || []}):readApi('/api/x/posts?topic='+encodeURIComponent(topic.id)).catch(err=>{postCache.delete(key);throw err;}));
+    const {posts}=await postCache.get(key);
+    if(dialogVersion!==version)return;
+    const intro=sample?'Fictional sample X posts.':'Recent posts tagged in Canada or the U.S., fetched on click. These examples can be newer than the replay time.';
+    $('dialog-content').innerHTML='<p>'+intro+'</p>'+posts.map(post=>{
+      const url=/^https:\/\/x\.com\/i\/web\/status\/\d+$/.test(post.url||'')?post.url:null;
+      return '<article class="post-card"><b>'+esc(post.author || 'X user')+'</b><small>'+esc(post.username?'@'+post.username.replace(/^@/,''):'')+'</small><p>'+esc(post.text)+'</p>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open on X</a>':'')+'</article>';}).join('')+(posts.length?'':'<p>No matching geotagged posts were returned.</p>');
+  }catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>';}
+  if(dialogVersion===version && state.view==='live'){
+    $('dialog-content').insertAdjacentHTML('beforeend','<button type="button" class="dialog-action" id="dialog-replay">Replay this topic</button>');
+    $('dialog-replay').onclick=()=>replayTopic(topic.id);
+  }
+}
+function allSightings(){
+  const topic=activeTopic();if(!topic)return;
+  modal('Sightings by '+formatTime(state.now),'<p>'+esc(topic.title)+' · '+sourceName()+' · '+esc(formatDate(state.now))+'</p><table class="modal-table"><thead><tr><th>Location</th><th>Source / feed</th><th>First seen in this feed (ET)</th></tr></thead><tbody>'+frame.map(r=>{const l=locationIndex.get(r.locationId); return '<tr><td>'+esc(l.name)+'</td><td>'+esc(sourceTitle[r.source])+' · '+esc(kindNames[l.kind])+'</td><td>'+esc(shortDate.format(new Date(r.time)))+' · '+esc(formatTime(r.time))+'</td></tr>';}).join('')+'</tbody></table>');
+}
+function applyLive(data,initial){
+  const rows=sortedObs(data);const firstBatch=!observations.length;
+  const latestCapture=(data.latestFeeds || []).reduce((latest,feed)=>Math.max(latest,Date.parse(feed.time)||0),0);
+  const min=rows.length?Date.parse(rows[0].time):(latestCapture||Date.now());
+  const max=Math.max(min,latestCapture,rows.length?Date.parse(rows.at(-1).time):0);
+  state.start=Math.floor(min/stepMs)*stepMs; state.end=max;
+  state.now=initial||firstBatch?state.end:Math.max(state.start,Math.min(state.end,state.now));state.data=data;observations=rows;
+  if(!data.topics.some(t=>t.id===state.topicId))state.topicId=data.topics[0]?.id || null;
+}
+function selectDataset(data) {
+  pause();
+  if(data.mode==='live')applyLive(data,true);
+  else{
+    state.data=SAMPLE;observations=sortedObs(SAMPLE);state.start=Date.parse(SAMPLE.start);
+    state.end=Date.parse(SAMPLE.end);state.now=Date.parse(SAMPLE.initialTime);state.topicId='aurora';
+  }
+  state.source='both';state.selectedId=null;state.country='all';state.level='all';state.search='';
+  $('story-search').value='';
+  resetMap($('map'));liveController?.reset();render();
+}
+function watchCollector(version){
+  clearInterval(liveRefresh);
+  liveRefresh=setInterval(async()=>{
+    try {
+      const latest=await readApi('/api/live');if(version!==modeVersion)return;
+      applyLive(latest,false);render();
+    }catch{if(version===modeVersion)$('footer-status').textContent='Collector unavailable · Showing saved snapshots';}
+  },30000);
+}
+async function setMode(mode,automatic=false){
+  closeMenus();
+  if(mode==='live' && !isSample())return;
+  const version=++modeVersion;
+  if(mode==='sample'){clearInterval(liveRefresh);if(!isSample())selectDataset(SAMPLE);return;}
+  if(offlineFile){
+    if(!automatic)modal('Connect collected feeds','<p>This file includes Live and Replay with sample data. Open the local project to collect Google and X feeds.</p>'+collectorInstructions);
+    return;
+  }
+  try{
+    const data=await readApi('/api/live');if(version!==modeVersion)return;
+    if(automatic && !data.status.google.enabled && !data.status.x.enabled && !data.latestFeeds?.length)return;
+    selectDataset(data);watchCollector(version);
+  }catch(err){if(version===modeVersion && !automatic)modal('Collected feeds unavailable','<p>'+esc(err.message)+'</p>'+collectorInstructions);}
+}
+
+stampIcons();
+$('geo-menu').insertAdjacentHTML('beforeend','<div class="menu-heading">Location</div><select class="feed-select" id="feed-jump" aria-label="Find a feed"></select>');
+$('scrubber').insertAdjacentHTML('beforebegin','<div id="histogram" class="histogram" aria-label="New feed sightings per time interval" title="New feed sightings per interval"></div>');
+$('nav-live').onclick=()=>setView('live');
+$('nav-replay').onclick=()=>setView('replay');
+$('status-btn').onclick=showStatus;$('help-btn').onclick=showGuide;$('show-all').onclick=allSightings;
+$('close-dialog').onclick=closeDialog;$('dialog').addEventListener('close',()=>dialogVersion++);
+$('dialog').addEventListener('click',e=>{if(e.target!==$('dialog'))return;const r=$('dialog').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDialog();});
+$('mode-button').onclick=()=>showMenu('mode-menu','mode-button');$('geo-button').onclick=()=>showMenu('geo-menu','geo-button');
+$('mode-menu').onclick=e=>{const b=e.target.closest('[data-mode]');if(b)setMode(b.dataset.mode);};
+$('geo-menu').onclick=e=>{
+  const button=e.target.closest('[data-country]');
+  if(!button)return;
+  state.country=button.dataset.country;
+  if(state.country==='CA' && state.level==='metro')state.level='region';
+  state.selectedId=null;
+  closeMenus();
+  render();
+};
+$('level').onchange=e=>{state.level=e.target.value;closeMenus();render();};
+$('feed-jump').onchange=e=>{const id=e.target.value;if(id){closeMenus();selectPlace(id,true);e.target.value='';}};
+document.addEventListener('click',e=>{if(!e.target.closest('.popwrap'))closeMenus();});
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeMenus();});
+for(const source of ['google','x','both'])$(source+'-tab').onclick=()=>switchSource(source);
+function switchSource(source){
+  if(source===state.source)return;
+  if((source==='x' && ['region','metro'].includes(state.level)) || (source==='google' && state.level==='city'))state.level='all';
+  state.source=source;state.selectedId=null;closeMenus();render();if(state.playing)startClock();
+}
+$('zoom-in').onclick=()=>zoomMap($('map'),1.4);$('zoom-out').onclick=()=>zoomMap($('map'),1/1.4);$('reset-map').onclick=()=>{state.selectedId=null;resetMap($('map'));renderFrame();};
+$('play').onclick=()=>{if(state.playing){pause();return;}if(state.now>=state.end)state.now=state.start;state.playing=true;renderFrame();renderPlay();startClock();};
+$('speed').onclick=()=>{state.speed=state.speed===4?1:state.speed*2;$('speed').textContent=state.speed+'×';if(state.playing)startClock();};
+$('scrubber').oninput=e=>{pause();state.now=Math.min(state.end,state.start+Number(e.target.value)*stepMs);renderFrame();};
+$('story-search-btn').onclick=()=>{const box=$('story-search-box');box.hidden=!box.hidden;if(!box.hidden)$('story-search').focus();else{state.search='';$('story-search').value='';renderStories();}};
+$('story-search').oninput=e=>{state.search=e.target.value.trim();renderStories();};
+$('story-list').onclick=e=>{const b=e.target.closest('[data-topic]');if(b){state.topicId=b.dataset.topic;state.selectedId=null;state.search='';$('story-search').value='';render();}};
+$('sightings').onclick=e=>{const b=e.target.closest('[data-place]');if(b)selectPlace(b.dataset.place,true);};
+$('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.selectedId=null;renderFrame();}else if(e.target.closest('[data-focus]')){
+  const loc=locationIndex.get(state.selectedId);
+  const level=drillLevel(loc);
+  if(level){
+    state.country=loc.country;
+    state.level=level;
+    state.selectedId=null;
+    render();
+  }
+  focusMap($('map'),loc);
+}};
+liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:replayTopic,onPosts:viewPosts});
+render();
+if(!offlineFile)setMode('live',true);

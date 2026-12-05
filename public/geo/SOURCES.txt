@@ -1,0 +1,17 @@
+Boundaries, lakes, rivers and shaded relief are derived from Natural Earth.
+
+Public-domain vector data, 1:50m scale
+https://github.com/nvkelso/natural-earth-vector/tree/master/geojson
+ne_50m_admin_0_countries
+ne_50m_admin_1_states_provinces
+ne_50m_lakes
+ne_50m_rivers_lake_centerlines
+
+Natural Earth II shaded relief supplied in the Cesium distribution
+https://github.com/CesiumGS/cesium/tree/main/packages/engine/Source/Assets/Textures/NaturalEarthII
+
+Natural Earth terms of use
+https://www.naturalearthdata.com/about/terms-of-use/
+
+Geography is simplified and reprojected into an Albers equal-area conic projection.
+Land outside Canada and the United States provides geographic context.

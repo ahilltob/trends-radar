@@ -1,0 +1,144 @@
+import { appendFile, mkdir, readdir } from 'node:fs/promises';
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
+import path from 'node:path';
+
+// Join the same spelling across feeds, including a multiword CamelCase hashtag.
+// Similar headlines and ambiguous abbreviations keep their own identities.
+export function topicId(title) {
+  const canonical = title.normalize('NFKC').trim()
+    .replace(/^#(?=[\p{L}\p{N}_]+$)/u, '')
+    .replace(/(\p{Lu})(\p{Lu}\p{Ll})/gu, '$1 $2')
+    .replace(/(\p{Ll})(\p{Lu})/gu, '$1 $2')
+    .replace(/[_\s]+/gu, ' ')
+    .replace(/[’‘]/gu, "'")
+    .toLowerCase();
+  return 'live-' + Buffer.from(canonical).toString('base64url');
+}
+
+export class RadarStore {
+  constructor(directory) {
+    this.directory = directory;
+    this.firstObservations = new Map();
+    this.latestByLocation = { google: new Map(), x: new Map() };
+    this.topics = new Map();
+    this.xSearchTitles = new Map();
+    this.health = { google: new Map(), x: new Map() };
+    this.xLocations = new Map();
+    this.currentXLocations = [];
+    this.directoryIncludesCountries = false;
+    this.cycles = { google: null, x: null };
+    this.writeQueue = Promise.resolve();
+    this.skippedRecords = 0;
+  }
+
+  async load() {
+    let files;
+    try {
+      files = await readdir(this.directory);
+    } catch (error) {
+      if (error.code === 'ENOENT') return;
+      throw error;
+    }
+    for (const file of files.filter(file => /^\d{4}-\d{2}-\d{2}\.jsonl$/.test(file)).sort()) {
+      const lines = createInterface({
+        input: createReadStream(path.join(this.directory, file), { encoding: 'utf8' }),
+        crlfDelay: Infinity
+      });
+      for await (const line of lines) {
+        if (!line.trim()) continue;
+        try {
+          this.apply(JSON.parse(line));
+        } catch {
+          this.skippedRecords++;
+        }
+      }
+    }
+    if (this.skippedRecords) console.warn('Skipped unreadable radar journal records:', this.skippedRecords);
+  }
+
+  async record(event) {
+    const write = this.writeQueue.then(async () => {
+      await mkdir(this.directory, { recursive: true });
+      const file = path.join(this.directory, event.time.slice(0, 10) + '.jsonl');
+      // A leading newline also separates a new snapshot from an interrupted write.
+      await appendFile(file, '\n' + JSON.stringify(event) + '\n', 'utf8');
+      this.apply(event);
+    });
+    this.writeQueue = write.catch(() => {});
+    return write;
+  }
+
+  apply(event) {
+    const { source, time, locationId } = event;
+    if (event.type === 'directory') {
+      this.directoryCheckedAt = time;
+      this.currentXLocations = event.locations;
+      // Older journals resolved only cities even when the upstream list included countries.
+      this.directoryIncludesCountries = event.includesCountries === true || event.locations.some(item => item.kind === 'country');
+      for (const location of event.locations) this.xLocations.set(location.id, location);
+      return;
+    }
+    if (event.type === 'cycle') {
+      const lastCompletedAt = this.cycles[source]?.completedAt;
+      this.cycles[source] = { ...event, completedAt: event.completedAt || lastCompletedAt };
+      return;
+    }
+    if (event.type !== 'feed') return;
+    const health = this.health[source];
+    const previous = health.get(locationId);
+    const latestAttempt = !previous || time >= previous.lastAttemptAt;
+    const lastSuccessAt = !event.error && (!previous?.lastSuccessAt || time > previous.lastSuccessAt)
+      ? time : previous?.lastSuccessAt ?? null;
+    if (latestAttempt) {
+      health.set(locationId, {
+        locationId, source, lastAttemptAt: time, lastSuccessAt,
+        state: event.error ? 'error' : 'ok',
+        count: event.error ? null : event.rows.length,
+        error: event.error || null
+      });
+    } else if (lastSuccessAt !== previous.lastSuccessAt) {
+      health.set(locationId, { ...previous, lastSuccessAt });
+    }
+    if (event.error) return;
+
+    const rows = [];
+    for (const [index, row] of event.rows.entries()) {
+      const title = row.title?.trim();
+      if (!title) continue;
+      const id = topicId(title);
+      const entry = { topicId: id, title, rank: index + 1 };
+      if (row.searchVolume != null) entry.searchVolume = row.searchVolume;
+      if (row.tweetCount != null) entry.tweetCount = row.tweetCount;
+      if (row.url) entry.url = row.url;
+      rows.push(entry);
+      if (!this.topics.has(id)) this.topics.set(id, { id, title });
+      if (source === 'x') this.xSearchTitles.set(id, title);
+      const key = JSON.stringify([source, locationId, id]);
+      const first = this.firstObservations.get(key);
+      if (!first || time < first.time) {
+        this.firstObservations.set(key, { ...entry, source, locationId, time });
+      }
+    }
+
+    const latest = this.latestByLocation[source];
+    if (!latest.has(locationId) || time >= latest.get(locationId).time) {
+      latest.set(locationId, { source, locationId, time, rows });
+    }
+  }
+
+  report(googleIds) {
+    // The journal remains the record of every poll. Limit the current product view
+    // to feeds in its configured catalog, including history loaded from older runs.
+    const inScope = row => !googleIds || row.source !== 'google' || googleIds.has(row.locationId);
+    const observations = Array.from(this.firstObservations.values()).filter(inScope)
+      .sort((a, b) => a.time.localeCompare(b.time));
+    const topicIds = new Set(observations.map(row => row.topicId));
+    return {
+      topics: Array.from(this.topics.values()).filter(topic => topicIds.has(topic.id)),
+      observations,
+      availability: [...this.health.google.values(), ...this.health.x.values()].filter(inScope),
+      latestFeeds: [...this.latestByLocation.google.values(), ...this.latestByLocation.x.values()].filter(inScope)
+    };
+  }
+}

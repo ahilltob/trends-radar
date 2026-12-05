@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="theme-color" content="#091217">
+  <title>Trends Radar | Live map</title>
+  <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%239de3cb'/%3E%3Cg fill='none' stroke='%230b2525' stroke-width='2'%3E%3Ccircle cx='16' cy='16' r='10'/%3E%3Ccircle cx='16' cy='16' r='6'/%3E%3Cpath d='m16 16 9-9'/%3E%3C/g%3E%3C/svg%3E">
+  <link rel="stylesheet" href="./style.css">
+  <link rel="stylesheet" href="./live.css">
+</head>
+<body>
+  <header class="topbar"><div class="navinner">
+    <div class="brand"><span class="brand-mark" data-icon="radar" data-size="29"></span>Trends Radar</div>
+    <div class="navsep"></div>
+    <nav class="topnav" aria-label="Workspace">
+      <button class="nav-item current" id="nav-live" aria-current="page"><span data-icon="globe"></span>Live</button>
+      <button class="nav-item" id="nav-replay"><span data-icon="loop"></span>Replay</button>
+    </nav>
+    <button class="status-btn" id="status-btn" aria-label="Feed status"><span data-icon="activity" data-size="17"></span><span>Feed status</span></button>
+    <button id="help-btn" class="help-btn" aria-label="Demo guide"><span data-icon="help" data-size="17"></span><span>Demo guide</span></button>
+  </div></header>
+  <main class="workspace">
+    <div class="intro">
+      <div><h1 id="view-title">Live map</h1><p id="view-description">Explore the latest Google searches and X conversations across Canada and the U.S.</p></div>
+      <div class="popwrap mode-wrap"><button class="mode-btn" id="mode-button" aria-expanded="false"><i></i><span id="mode-label">Sample data</span><span data-icon="down" data-size="15"></span></button>
+        <div class="popmenu mode-menu" id="mode-menu" hidden><div class="menu-heading">Data source</div><button data-mode="sample">Sample data <small>Fictional snapshots, available offline</small></button><button data-mode="live">Collected feeds <small>Latest snapshots from the local server</small></button></div>
+      </div>
+    </div>
+    <div id="live-view" aria-label="Live map and latest feeds"></div>
+    <div id="replay-view" class="dashboard" aria-label="Topic replay" hidden>
+      <div class="dashboard-column map-column">
+      <section class="card map-card" aria-labelledby="map-heading">
+        <div class="map-head"><div class="map-titling"><h2 id="map-heading"><span class="heading-icon" data-icon="map" data-size="19"></span>Attention map</h2><span id="mobile-topic"></span></div>
+          <div class="source-switch" role="group" aria-label="Replay map layers">
+            <button id="both-tab" aria-pressed="true" aria-label="Overlay Google and X"><span data-icon="layers" data-size="16"></span>Overlay</button>
+            <button id="google-tab" aria-pressed="false" aria-label="Google Trends only"><span data-icon="google" data-size="16"></span>Google</button>
+            <button id="x-tab" aria-pressed="false" aria-label="X Trends only"><span data-icon="x" data-size="15"></span>X Trends</button>
+          </div>
+        </div>
+        <div class="map-stage">
+          <svg id="map" class="radar-map" aria-label="Map of first observed locations" role="group"></svg>
+          <div class="map-toolbar"><div class="popwrap"><button class="map-chip" id="geo-button" aria-expanded="false"><span data-icon="globe" data-size="15"></span><span id="geo-label">Canada + U.S.</span><span data-icon="down" data-size="14"></span></button>
+            <div class="popmenu geo-menu" id="geo-menu" hidden><div class="menu-heading">Geographic view</div><button data-country="all">Canada + U.S.</button><button data-country="CA">Canada</button><button data-country="US">United States</button><div class="menu-heading">Feed level</div><select id="level" aria-label="Feed level"></select></div>
+          </div></div>
+          <div class="map-tools"><button id="zoom-in" aria-label="Zoom in" title="Zoom in"><span data-icon="plus"></span></button><button id="zoom-out" aria-label="Zoom out" title="Zoom out"><span data-icon="minus"></span></button><button id="reset-map" aria-label="Reset map view" title="Reset map view"><span data-icon="fit"></span></button></div>
+          <div id="map-detail" class="map-detail" hidden></div>
+        </div>
+        <div class="map-legend"><div class="legend-items" aria-label="Map legend">
+            <span id="legend-region" title="Google province, territory, state or district feed"><i class="feed-mark region" aria-hidden="true"></i><span id="region-label">Google region</span></span>
+            <span id="legend-local" title="Google U.S. metro feed"><i class="feed-mark local" aria-hidden="true"></i>Google metro</span>
+            <span id="legend-x-city" title="X city feed"><i class="feed-mark x-city" aria-hidden="true"></i>X city</span>
+            <span id="legend-national" title="Google national feed"><i class="feed-mark national" aria-hidden="true"></i>Google country</span>
+            <span id="legend-x-country" title="X national feed"><i class="feed-mark x-country" aria-hidden="true"></i>X country</span>
+          </div><span id="map-count">0 feeds</span></div>
+      </section>
+      <section class="card timeline-card" aria-labelledby="timeline-heading">
+        <div class="timeline-head"><h2 id="timeline-heading"><span class="heading-icon" data-icon="clock"></span>Replay timeline</h2><span class="timeline-date"><span data-icon="calendar" data-size="15"></span><span id="date"></span></span></div>
+        <div class="timeline-player"><button class="play-btn" id="play"><span data-icon="play" data-size="15"></span><span>Play</span></button><output id="time" for="scrubber"></output>
+          <div class="scrub-area"><input type="range" id="scrubber" min="0" max="40" step="1" value="20" aria-label="Replay time"><div id="time-ticks" aria-hidden="true"></div></div>
+          <button class="speed" id="speed" aria-label="Change playback speed">1×</button>
+        </div>
+      </section>
+      </div>
+      <div class="dashboard-column story-column">
+      <section class="card story-card" aria-labelledby="story-heading">
+        <div class="card-head"><h2 id="story-heading">Story library <span class="count-badge" id="story-count">5</span></h2><button class="icon-btn" id="story-search-btn" aria-label="Search stories" title="Search stories"><span data-icon="search"></span></button></div>
+        <div class="story-search" id="story-search-box" hidden><input id="story-search" type="search" placeholder="Search stories…" aria-label="Search stories by name"></div>
+        <div id="feature-wrap"></div><div id="story-list" class="story-list"></div>
+      </section>
+      <section class="card observations-card" aria-labelledby="obs-heading"><div class="card-head obs-head"><h2 id="obs-heading"><span class="heading-icon" data-icon="activity"></span>First seen in this feed</h2><button class="text-btn" id="show-all">View all</button></div><div id="sightings"></div></section>
+      </div>
+    </div>
+    <footer><span><i class="footer-dot"></i><span id="footer-status">Offline sample</span></span><span><span data-icon="clock" data-size="13"></span>All times Eastern</span></footer>
+  </main>
+  <dialog id="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-btn" id="close-dialog" aria-label="Close dialog"><span data-icon="close"></span></button></div><div id="dialog-content"></div></dialog>
+  <script type="module" src="./app.mjs"></script>
+</body></html>

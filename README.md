@@ -1,1 +1,65 @@
-# trends-radar
+# Trends Radar
+
+Browse the latest available Google and X trend lists in Canada and the U.S., then replay a topic across both sources on one map.
+
+## Tuesday demo
+
+Open **offline/Trends-Radar.html** in a current browser. It opens in **Live** with **Sample data** selected. The file includes the map, fictional feed snapshots, story images, and sample post excerpts. It works without an internet connection, account, or installation.
+
+1. Click **Canada** on the map. Compare the latest national Google searches with the national X trends. Each list has its own snapshot time.
+2. From the opening map, you can also scroll in over southern Canada until provinces and states become clickable. Select **Ontario** for its Google list, then zoom closer and click **Toronto** or **Ottawa** for the city's X list. Click an X topic for example posts. Scroll out to return to broader map levels. The **+** and **−** controls also change levels.
+3. Choose the **Replay** button beside **Northern lights** or **#NorthernLights**. Press **Play**. **Overlay** shows both sources simultaneously. Scrub to **1:00 p.m. ET** to see the sample Ontario Google sighting and Toronto X sighting together.
+4. Switch between **Google**, **X Trends**, and **Overlay**. All three keep the same story and time. Select a symbol or open **View all** to read its **first seen in this feed** timestamp.
+
+Each regional Google feed fills its whole province, territory, state, or district in amber. Teal circles mark Google U.S. metros. Purple diamonds mark X cities. National Google and X feeds use dashed and dotted outlines. A city and its surrounding region can light up at different times. For example, **Box office weekend** appears in Toronto on X at noon ET and Ontario on Google at 12:30 p.m. ET in the sample.
+
+## Canadian city search interest
+
+Open **Canada → Ontario → Toronto** in Live. In **City search interest**, pick a term from Ontario’s Google list or Toronto’s X list, or type your own. **Open Google Explore** opens a separate tab with that province, term, and a seven-day window. Choose **City** in the geographic breakdown and look for Toronto. The link needs internet access only when you open it.
+
+Explore reports relative search interest. Small search volumes may yield no city result. The replay clock uses timestamps from the Google and X feed snapshots. To bring an actual city comparison to an offline presentation, use the download button on Google’s geographic breakdown and keep the CSV with its term, province, and date range.
+
+[Google’s guide to geographic comparisons](https://newsinitiative.withgoogle.com/en-gb/resources/trainings/google-trends/basics-of-google-trends/) · [Export a Google Trends chart](https://support.google.com/trends/answer/4365538)
+
+## Run locally
+
+Use **Node.js 22.14 or newer**. Extract the project, open a terminal in its **Trends-Radar** folder, and run:
+
+```sh
+node server/main.mjs
+```
+
+Open **http://127.0.0.1:3000**. No dependency installation is required. The local app uses sample snapshots until collection is enabled or saved snapshots are available. The data selector lets you switch between **Sample data** and **Collected feeds** in either workspace.
+
+From the opening map, Canada and the U.S. stay selectable for the first three typical mouse-wheel steps. The fourth reveals province and state click targets. Trackpads transition at the same magnification. Clicking a country sooner opens its national lists immediately.
+
+## Connect the feeds
+
+Copy **.env.example** to **.env** beside **package.json**. On Windows, use `Copy-Item .env.example .env`. On macOS or Linux, use `cp .env.example .env`.
+
+| Source | Settings in .env | Collection |
+| --- | --- | --- |
+| Google | `GOOGLE_LIVE_ENABLED=true` | Public Trending Now RSS every 15 minutes for Canada, the U.S., Canadian provinces and territories, U.S. states and D.C., and the 13 U.S. metro markets listed below. |
+| X | `X_PAID_COLLECTION_ENABLED=true` and `X_BEARER_TOKEN=your_token` | Hourly country and supported city lists. Set both values when you want to authorize paid reads. |
+
+The U.S. local feeds cover **Seattle, San Francisco, Los Angeles, Denver, Dallas–Fort Worth, Minneapolis, Chicago, Detroit, Atlanta, Miami, Washington, D.C., Boston, and New York City**. Google uses the corresponding metro markets, and X uses its verified city feeds. Canada retains its provincial and territorial Google coverage and its supported X cities.
+
+Restart the server after changing these settings. **Feed status** reports collection progress, upstream errors, and skips. The X token stays on the server. X verifies national and city feeds against its location directory. Halifax is included only after the directory confirms its dedicated Canadian city feed.
+
+The server saves successful and failed polls in daily journals under **.radar-data/**. Leave it running to build local history. Live shows the latest successful list, its collection time, and any later collection failure. A successful empty list is recorded separately from a failed poll. The browser refreshes collected data from the local server every 30 seconds.
+
+Opening Live, selecting a place, and replaying a story use saved snapshots. Clicking an X topic or **View X posts** requests up to ten recent matching posts tagged in Canada or the U.S. Repeated clicks reuse the result, including an empty result, until the server restarts. These are current examples for the topic, and can be newer than the replay time.
+
+### Share a live demo
+
+Use one always-on Node.js process with outbound internet access. Start it with `npm start`, bind it with `HOST=0.0.0.0`, and use the port supplied by your host. Mount a persistent disk and point `RADAR_DATA_DIR` at its mount path so replay history survives redeploys. The standalone HTML is the offline sample.
+
+For a Google-only launch, enable `GOOGLE_LIVE_ENABLED` and leave paid X collection off. Open **Collected feeds → Feed status** to check the first successful poll for the places you plan to show. Start collecting before the demo to build a replay. To add X, configure its bearer token in the host's secret settings, set a spending limit in the X Developer Console, then enable the paid collector.
+
+## Reading the replay
+
+A feed lights up when the collector first recorded the selected topic there. Poll times describe observations, and do not establish a story's origin. Scroll with the cursor over the replay map to zoom while keeping the story and clock in place. The timeline bars count new feed sightings. Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants. Distinct titles keep separate histories. All displayed times are Eastern.
+
+Run `node --test` for offline regression checks and `node scripts/build-offline.mjs` to rebuild the standalone demo. Geography sources are in **public/geo/SOURCES.txt** and artwork credits in **public/images/CREDITS.txt**.
+
+[Google Trending Now](https://support.google.com/trends/answer/3076011) · [Detroit metro RSS](https://trends.google.com/trending/rss?geo=505) · [X Trends by WOEID](https://docs.x.com/x-api/trends/get-trends-by-woeid) · [X location directory](https://docs.x.com/x-api/trends/trend-locations/introduction) · [X recent search](https://docs.x.com/x-api/posts/search-recent-posts)

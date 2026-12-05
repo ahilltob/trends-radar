@@ -1,0 +1,5 @@
+.env
+.env.local
+.radar-data/
+node_modules/
+*.log
