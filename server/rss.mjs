@@ -34,6 +34,7 @@ export function readRss(xml, { fields, malformed, onItem, onChannelLink, allowAt
     if (stack.length === fieldDepth && field) {
       const value = fieldText.trim().replace(/\s+/g, ' ');
       if (value && field === 'author') (item.authors ??= []).push(value);
+      else if (value && field === 'category') (item.categories ??= []).push(value);
       else if (value) item[field] = value;
       field = undefined;
     }

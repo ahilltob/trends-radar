@@ -3,7 +3,8 @@ import assert from 'node:assert/strict';
 import { NEWS_OUTLETS, fetchHeadlines, parseHeadlines } from '../server/news.mjs';
 import { headlineMatchesTopic, indexHeadlineTopics } from '../public/headline-match.mjs';
 
-const [conversation, stateline, abc] = NEWS_OUTLETS;
+const outlets = Object.fromEntries(NEWS_OUTLETS.map(outlet => [outlet.id, outlet]));
+const { 'conversation-ca':conversation, stateline, 'abc-news':abc } = outlets;
 const rss = items => '<rss><channel>' + items.join('') + '</channel></rss>';
 const item = (title, url, extras = '') => '<item><title>' + title + '</title><link>' + url + '</link>' + extras + '</item>';
 const time = 'Fri, 04 Dec 2026 03:00:47 -0500';
@@ -26,6 +27,39 @@ test('RSS keeps publisher dates and bylines, deduplicates articles and ignores n
   ]);
   const supplied = 'https://abcnews.go.com/US/story?id=123&amp;utm_source=rss';
   assert.equal(parseHeadlines(rss([item('A headline', supplied)]), abc)[0].url, supplied.replace('&amp;', '&'));
+});
+
+test('TechCrunch keeps its supplied article link and credits the RSS byline', () => {
+  const url = 'https://techcrunch.com/2026/12/05/story/?utm_source=rss&ref=rss#details';
+  const row = parseHeadlines(rss([item('A tech story', url.replace('&', '&amp;'),
+    '<dc:creator><![CDATA[River Stone]]></dc:creator><pubDate>Sat, 05 Dec 2026 20:22:40 +0000</pubDate>')]), outlets.techcrunch);
+  assert.deepEqual(row, [{outletId:'techcrunch', title:'A tech story', url,
+    publishedAt:'2026-12-05T20:22:40.000Z', author:'River Stone'}]);
+});
+
+test('Michigan Advance items keep the publisher byline, publication time and original story link', () => {
+  const url = 'https://michiganadvance.com/2026/12/04/example-story/';
+  const extra = '<dc:creator><![CDATA[River Stone]]></dc:creator><pubDate>'+time+'</pubDate>';
+  const rows = parseHeadlines(rss([item('A Michigan story', url, extra),
+    item('From a different website', 'https://elsewhere.example/story', extra)]), outlets['michigan-advance']);
+  assert.deepEqual(rows, [{outletId:'michigan-advance', title:'A Michigan story',
+    url, publishedAt:'2026-12-04T08:00:47.000Z', author:'River Stone'}]);
+});
+
+test('The Energy Mix collects its own reporting from the internal-byline feed', () => {
+  const outlet = outlets['energy-mix'];
+  assert.equal(outlet.feedUrl, 'https://www.theenergymix.com/tag/byline-internal/feed/');
+  const url = 'https://www.theenergymix.com/example-story/';
+  const extra = '<dc:creator>River Stone</dc:creator><pubDate>'+time+'</pubDate>';
+  const internal = '<category><![CDATA[byline-internal]]></category>';
+  const rows = parseHeadlines(rss([
+    item('Original reporting', url, extra + internal + '<category>Ontario</category>'),
+    item('External byline', url+'external/', extra + '<category><![CDATA[byline-external]]></category>'),
+    item('Unmarked story', url+'unknown/', extra),
+    item('Nested category', url+'nested/', extra + '<media:group>'+internal+'</media:group>')
+  ]), outlet);
+  assert.deepEqual(rows, [{outletId:'energy-mix', title:'Original reporting', url,
+    publishedAt:'2026-12-04T08:00:47.000Z', author:'River Stone'}]);
 });
 
 test('Atom uses per-entry publication, alternate article link, reuse rights and every supplied byline', () => {

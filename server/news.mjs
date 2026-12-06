@@ -14,8 +14,30 @@ export const NEWS_OUTLETS = [
   }, {
     id:'abc-news', name:'ABC News', country:'US',
     feedUrl:'https://abcnews.com/abcnews/usheadlines', hosts:['abcnews.com','abcnews.go.com'],
+    preserveLink:true,
     homepage:'https://abcnews.com/US', credit:'Supplied by ABCNEWS.com. © ABC, Inc.',
     licenseUrl:'https://abcnews.com/Technology/RSS/story?id=32076'
+  }, {
+    id:'rabble', name:'rabble.ca', country:'CA',
+    feedUrl:'https://rabble.ca/feed/', hosts:['rabble.ca'], requireAuthor:true,
+    homepage:'https://rabble.ca/', credit:'rabble.ca · CC BY-NC 4.0',
+    licenseUrl:'https://creativecommons.org/licenses/by-nc/4.0/'
+  }, {
+    id:'energy-mix', name:'The Energy Mix', country:'CA',
+    feedUrl:'https://www.theenergymix.com/tag/byline-internal/feed/', hosts:['theenergymix.com'],
+    requiredCategory:'byline-internal', requireAuthor:true,
+    homepage:'https://www.theenergymix.com/', credit:'The Energy Mix',
+    licenseUrl:'https://www.theenergymix.com/about-the-energy-mix/'
+  }, {
+    id:'techcrunch', name:'TechCrunch', country:'US',
+    feedUrl:'https://techcrunch.com/feed/', hosts:['techcrunch.com'], preserveLink:true,
+    homepage:'https://techcrunch.com/', credit:'TechCrunch',
+    licenseUrl:'https://techcrunch.com/rss-terms-of-use/'
+  }, {
+    id:'michigan-advance', name:'Michigan Advance', country:'US',
+    feedUrl:'https://michiganadvance.com/feed/localFeed', hosts:['michiganadvance.com'], requireAuthor:true,
+    homepage:'https://michiganadvance.com/', credit:'Michigan Advance, part of States Newsroom',
+    licenseUrl:'https://michiganadvance.com/republishing-guidelines/'
   }
 ];
 
@@ -35,7 +57,7 @@ function articleUrl(value, outlet) {
   if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password || url.port) return null;
   const host = url.hostname.replace(/^www\./, '');
   if (!outlet.hosts.some(allowed => host === allowed.replace(/^www\./, ''))) return null;
-  if (outlet.id === 'abc-news') return url.href.length <= 2048 ? url.href : null;
+  if (outlet.preserveLink) return url.href.length <= 2048 ? url.href : null;
   url.protocol = 'https:';
   url.hash = '';
   for (const [key, val] of [...url.searchParams]) {
@@ -58,12 +80,14 @@ export function parseHeadlines(xml, outlet) {
   const articles = new Map();
   readRss(xml, {
     fields: { title:'title', link:'link', guid:'guid', pubDate:'publishedAt', published:'publishedAt',
-      'dc:date':'date', rights:'rights', author:'author', 'dc:creator':'author' },
+      'dc:date':'date', rights:'rights', author:'author', 'dc:creator':'author',
+      ...(outlet.requiredCategory ? {category:'category'} : {}) },
     allowAtom:true,
     maxChars: maxBytes,
     malformed: () => new Error(outlet.name + ' returned invalid RSS.'),
     onItem(item) {
       if (articles.size >= 100 || !item.title) return;
+      if (outlet.requiredCategory && !item.categories?.includes(outlet.requiredCategory)) return;
       if (outlet.id === 'conversation-ca' &&
           !/^Licensed as Creative Commons\s*[-–—:]?\s*attribution,?\s*no derivatives\.?$/i.test(item.rights ?? '')) return;
       const title = headlineText(item.title);
@@ -72,7 +96,7 @@ export function parseHeadlines(xml, outlet) {
       if (!title || title.length > 600 || !url || articles.has(url)) return;
       const publishedAt = publicationTime(item.publishedAt) ?? publicationTime(item.date);
       const author = [...new Set((item.authors ?? []).map(headlineText).filter(Boolean))].join(' · ') || null;
-      if (author && author.length > 600) return;
+      if ((!author && outlet.requireAuthor) || (author && author.length > 600)) return;
       articles.set(url, {outletId:outlet.id, title, url, publishedAt, author});
     }
   });

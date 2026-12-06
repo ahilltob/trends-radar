@@ -104,7 +104,14 @@ Google and X topic names are matched conservatively, including case, spacing and
 
 Recent comparison windows may still be collecting, and an overlap can occur in either order. These counts cannot establish that an outlet caused people to search or post.
 
-The news collector reads ABC News's U.S. headlines, The Conversation Canada, and Stateline every 15 minutes. It saves headline metadata, credits and links. Publisher times and the time Trends Radar first collected an item are separate. Articles without a publisher time are listed by their collection date and excluded from timed comparisons. ABC headlines are available for seven days. [ABC News RSS terms](https://abcnews.com/Technology/RSS/story?id=32076) · [The Conversation republishing guidelines](https://theconversation.com/ca/republishing-guidelines) · [States Newsroom republishing guidelines](https://statesnewsroom.com/republishing-guidelines/)
+The news collector checks seven newsrooms every 15 minutes and saves titles, bylines, article links and timestamps. Each country section reflects where the newsroom is based. A headline can cover an event anywhere.
+
+| Country | Outlets and coverage |
+| --- | --- |
+| Canada | [The Conversation Canada](https://theconversation.com/ca/republishing-guidelines) for analysis, [rabble.ca](https://rabble.ca/standard-terms-for-contributions/) for politics and labour, and [The Energy Mix](https://www.theenergymix.com/about-the-energy-mix/) for its own climate and energy reporting. |
+| U.S. | [ABC News](https://abcnews.com/Technology/RSS/story?id=32076) for national headlines, [Stateline](https://stateline.org/republishing-guidelines/) for state policy nationwide, [TechCrunch](https://techcrunch.com/rss-terms-of-use/) for technology, and [Michigan Advance](https://michiganadvance.com/republishing-guidelines/) for Michigan reporting from its newsroom and credited partners. |
+
+Publication time comes from the publisher. First collection time records when Trends Radar saw the article. Articles without a publisher time are listed by their collection date and excluded from timed comparisons. ABC headlines are available for seven days.
 
 The offline file includes fictional desks and headlines. Locally, the live news archive is stored in `.radar-data/headlines.sqlite`. The hosted app reads from a separate Supabase news collector. [Hosted collection setup](supabase/README.md)
 

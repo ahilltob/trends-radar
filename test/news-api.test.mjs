@@ -42,6 +42,27 @@ test('outlet summaries only include sources in the active catalog', async () => 
   assert.deepEqual(response.body.status,[current]);
 });
 
+test('Canadian and U.S. outlet metadata reaches the headline board with publisher credits', async () => {
+  const response=res();
+  await sendNews({method:'GET',url:'/api/news'},response,async()=>({headlines:[],status:[],truncated:false}));
+  const catalog=new Map(response.body.outlets.map(outlet=>[outlet.id,outlet]));
+  for (const [id,country,name,creditHosts] of [
+    ['rabble','CA','rabble.ca',['rabble.ca','creativecommons.org']],
+    ['energy-mix','CA','The Energy Mix',['theenergymix.com']],
+    ['techcrunch','US','TechCrunch',['techcrunch.com']],
+    ['michigan-advance','US','Michigan Advance',['michiganadvance.com','statesnewsroom.com','creativecommons.org']]
+  ]) {
+    const outlet=catalog.get(id);
+    assert.ok(outlet,id);
+    assert.equal(outlet.country,country);
+    assert.equal(outlet.name,name);
+    assert.ok(outlet.credit.trim(),id);
+    const link=new URL(outlet.licenseUrl);
+    assert.equal(link.protocol,'https:');
+    assert.ok(creditHosts.includes(link.hostname.replace(/^www\./,'')),id);
+  }
+});
+
 test('hosted news reads saved metadata directly without loading maps or contacting publishers', async t => {
   for (const [key,value] of Object.entries({SUPABASE_URL:'https://radar.example',
     SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',RADAR_READ_TOKEN:'r'.repeat(43)})) {
