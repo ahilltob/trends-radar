@@ -29,9 +29,10 @@ export async function handleNewsCollection(request, env, fetchImpl = fetch, read
   try { slot = await rpc('claim_trends_radar_news', {p_token:token}); }
   catch (e) { return reply(e.denied ? 403 : 503, {error:e.denied ? 'Scheduler authorization required' : 'Could not claim poll'}); }
   if (!slot) return reply(200, {status:'Already claimed or paused'});
+  const lookupPublications = (outletId, urls) => rpc('lookup_trends_radar_publications', {p_outlet:outletId, p_urls:urls});
   const results = await Promise.all(NEWS_OUTLETS.map(async outlet => {
     try {
-      const headlines = await readOutlet(outlet, fetchImpl);
+      const headlines = await readOutlet(outlet, fetchImpl, lookupPublications);
       return {outletId:outlet.id, observedAt:new Date().toISOString(), headlines};
     } catch (e) {
       return {outletId:outlet.id, observedAt:new Date().toISOString(),

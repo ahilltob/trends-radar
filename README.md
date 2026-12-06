@@ -104,14 +104,16 @@ Google and X topic names are matched conservatively, including case, spacing and
 
 Recent comparison windows may still be collecting, and an overlap can occur in either order. These counts cannot establish that an outlet caused people to search or post.
 
-The news collector checks seven newsrooms every 15 minutes and saves titles, bylines, article links and timestamps. Each country section reflects where the newsroom is based. A headline can cover an event anywhere.
+The news collector checks Canadian and U.S. outlets every 15 minutes and saves titles, available bylines, article links and timestamps. Each country section reflects where the newsroom is based. A headline can cover an event anywhere.
 
 | Country | Outlets and coverage |
 | --- | --- |
-| Canada | [The Conversation Canada](https://theconversation.com/ca/republishing-guidelines) for analysis, [rabble.ca](https://rabble.ca/standard-terms-for-contributions/) for politics and labour, and [The Energy Mix](https://www.theenergymix.com/about-the-energy-mix/) for its own climate and energy reporting. |
+| Canada | [CBC News](https://www.cbc.ca/news/canada), [CTV News](https://www.ctvnews.ca/canada/), and [Global News](https://globalnews.ca/canada/) for national coverage. [ICI Radio-Canada](https://ici.radio-canada.ca/info) and [La Presse](https://www.lapresse.ca/actualites/) for French-language reporting. [The Conversation Canada](https://theconversation.com/ca/republishing-guidelines), [rabble.ca](https://rabble.ca/standard-terms-for-contributions/), and [The Energy Mix](https://www.theenergymix.com/about-the-energy-mix/) for analysis, politics, labour, climate, and energy. |
 | U.S. | [ABC News](https://abcnews.com/Technology/RSS/story?id=32076) for national headlines, [Stateline](https://stateline.org/republishing-guidelines/) for state policy nationwide, [TechCrunch](https://techcrunch.com/rss-terms-of-use/) for technology, and [Michigan Advance](https://michiganadvance.com/republishing-guidelines/) for Michigan reporting from its newsroom and credited partners. |
 
 Publication time comes from the publisher. First collection time records when Trends Radar saw the article. Articles without a publisher time are listed by their collection date and excluded from timed comparisons. ABC headlines are available for seven days.
+
+For CTV, Replay uses the article’s labelled **Published** time. The collector reuses verified timestamps on later polls. For Radio-Canada it reads the original publication time from the newsroom’s news sitemap. Both publishers’ RSS feeds can show the time of a later edit.
 
 The offline file includes fictional desks and headlines. Locally, the live news archive is stored in `.radar-data/headlines.sqlite`. The hosted app reads from a separate Supabase news collector. [Hosted collection setup](supabase/README.md)
 

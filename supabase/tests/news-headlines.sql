@@ -135,4 +135,50 @@ do $test$ begin
     raise exception 'Old publisher items reappeared after being removed';
   end if;
 end; $test$;
+set local role anon;
+do $test$ begin
+  begin
+    perform public.lookup_trends_radar_publications('ctv-news',array['https://example.com/ctv']);
+    raise exception 'Uncredentialed publication lookup succeeded';
+  exception when insufficient_privilege then null; end;
+end; $test$;
+reset role;
+update radar_internal.news_schedule set claimed_slot='2003-05-01 01:30Z';
+set local role service_role;
+select public.finish_trends_radar_news('2003-05-01 01:30Z','[{"outletId":"ctv-news","observedAt":"2003-05-01T12:30:00Z",
+  "headlines":[{"title":"Original CTV fixture","url":"https://example.com/ctv","publishedAt":null}]}]');
+do $test$ begin
+  if public.lookup_trends_radar_publications('ctv-news',array['https://example.com/ctv']) <> '{}'::jsonb then
+    raise exception 'Unknown publication date should be retried';
+  end if;
+  begin
+    perform public.lookup_trends_radar_publications('ctv-news',array_fill('x'::text,array[101]));
+    raise exception 'Oversized publication lookup accepted';
+  exception when invalid_parameter_value then null; end;
+  begin
+    perform public.lookup_trends_radar_publications('test-news',array['https://example.com/ctv']);
+    raise exception 'Other outlet lookup accepted';
+  exception when invalid_parameter_value then null; end;
+end; $test$;
+reset role;
+update radar_internal.news_schedule set claimed_slot='2003-05-01 01:45Z';
+set local role service_role;
+select public.finish_trends_radar_news('2003-05-01 01:45Z','[{"outletId":"ctv-news","observedAt":"2003-05-01T12:45:00Z",
+  "headlines":[{"title":"Modified fixture","url":"https://example.com/ctv","publishedAt":"2003-05-01T07:12:34.123Z"}]}]');
+do $test$ declare
+  known jsonb := public.lookup_trends_radar_publications('ctv-news',array['https://example.com/ctv','https://example.com/absent']);
+begin
+  if known - 'https://example.com/ctv' <> '{}'::jsonb
+     or (known->>'https://example.com/ctv')::timestamptz is distinct from timestamptz '2003-05-01 07:12:34.123Z' then
+    raise exception 'Incorrect cached publication';
+  end if;
+end; $test$;
+reset role;
+do $test$ begin
+  if not exists (select 1 from radar_internal.news_headlines where outlet_id='ctv-news' and url='https://example.com/ctv'
+    and title='Original CTV fixture' and first_seen_at=timestamptz '2003-05-01 12:30Z'
+    and published_at=timestamptz '2003-05-01 07:12:34.123Z') then
+    raise exception 'Backfilling publication changed original CTV headline history';
+  end if;
+end; $test$;
 rollback;

@@ -47,6 +47,11 @@ test('Canadian and U.S. outlet metadata reaches the headline board with publishe
   await sendNews({method:'GET',url:'/api/news'},response,async()=>({headlines:[],status:[],truncated:false}));
   const catalog=new Map(response.body.outlets.map(outlet=>[outlet.id,outlet]));
   for (const [id,country,name,creditHosts] of [
+    ['cbc-news','CA','CBC News',['cbc.ca']],
+    ['ctv-news','CA','CTV News',['bellmedia.ca']],
+    ['global-news','CA','Global News',['globalnews.ca']],
+    ['radio-canada','CA','ICI Radio-Canada',['cbc.radio-canada.ca']],
+    ['la-presse','CA','La Presse',['info.lapresse.ca']],
     ['rabble','CA','rabble.ca',['rabble.ca','creativecommons.org']],
     ['energy-mix','CA','The Energy Mix',['theenergymix.com']],
     ['techcrunch','US','TechCrunch',['techcrunch.com']],

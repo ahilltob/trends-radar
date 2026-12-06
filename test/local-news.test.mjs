@@ -83,6 +83,36 @@ test('a fresh disabled news store creates no archive or network requests', async
   assert.deepEqual(await readdir(directory), []);
 });
 
+test('CTV reuses verified dates after restart and fills an undated headline without changing its history', async t => {
+  const directory = await dataDirectory(t);
+  const outlet = {id:'ctv-news'};
+  const url = 'https://www.ctvnews.ca/canada/article/example/';
+  const known = [];
+  const original = '2026-12-01T11:12:13.456Z';
+  let at = captured, date = null;
+  const readOutlet = async (_outlet, _fetch, lookup) => {
+    known.push(await lookup(outlet.id, [url, url+'absent']));
+    return [{title:date ? 'Updated headline' : 'First headline', url, publishedAt:date}];
+  };
+  const options = {directory,enabled:true,outlets:[outlet],readOutlet,now:() => new Date(at)};
+  const first = createLocalNews(options);
+  try {
+    await first.collect();
+    at = '2026-12-01T14:00:00Z'; date = original;
+    await first.collect();
+  } finally { await first.close(); }
+  const reopened = createLocalNews(options);
+  try {
+    at = '2026-12-01T14:15:00Z'; date = at;
+    await reopened.collect();
+    assert.deepEqual(known, [{},{},{[url]:original}]);
+    const {headlines} = await reopened.read(from,to);
+    assert.equal(headlines[0].title,'First headline');
+    assert.equal(headlines[0].firstSeenAt,captured);
+    assert.equal(headlines[0].publishedAt,original);
+  } finally { await reopened.close(); }
+});
+
 test('ABC metadata expires after seven days across failed polls and offline restarts', async t => {
   const directory = await dataDirectory(t);
   const outlets = [{id:'abc-news'}, {id:'stateline'}];

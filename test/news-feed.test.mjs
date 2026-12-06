@@ -37,6 +37,18 @@ test('TechCrunch keeps its supplied article link and credits the RSS byline', ()
     publishedAt:'2026-12-05T20:22:40.000Z', author:'River Stone'}]);
 });
 
+test('CBC saves items marked for syndication and parses the publisher’s Eastern timestamp', () => {
+  const url = 'https://www.cbc.ca/news/canada/example-9.1234';
+  const fields = '<dc:creator>River Stone</dc:creator><pubDate>Sat, 05 Dec 2026 15:01:09 EST</pubDate>';
+  const rows = parseHeadlines(rss([
+    item('A Canadian story', url+'?cmp=rss', fields+'<dc:rights>Syndication Allowed</dc:rights>'),
+    item('Unavailable', url+'5', fields+'<dc:rights>Syndication Denied</dc:rights>'),
+    item('No indication', url+'6', fields)
+  ]), outlets['cbc-news']);
+  assert.deepEqual(rows, [{outletId:'cbc-news', title:'A Canadian story', url,
+    publishedAt:'2026-12-05T20:01:09.000Z', author:'River Stone'}]);
+});
+
 test('Michigan Advance items keep the publisher byline, publication time and original story link', () => {
   const url = 'https://michiganadvance.com/2026/12/04/example-story/';
   const extra = '<dc:creator><![CDATA[River Stone]]></dc:creator><pubDate>'+time+'</pubDate>';
@@ -44,6 +56,28 @@ test('Michigan Advance items keep the publisher byline, publication time and ori
     item('From a different website', 'https://elsewhere.example/story', extra)]), outlets['michigan-advance']);
   assert.deepEqual(rows, [{outletId:'michigan-advance', title:'A Michigan story',
     url, publishedAt:'2026-12-04T08:00:47.000Z', author:'River Stone'}]);
+});
+
+test('CTV reuses confirmed original timestamps and never substitutes an edit after a page lookup fails', async () => {
+  const outlet = outlets['ctv-news'];
+  const saved = 'https://www.ctvnews.ca/canada/article/one/';
+  const missing = 'https://www.ctvnews.ca/canada/article/two/';
+  const original = '2026-12-06T01:03:15.363Z';
+  const edited = '<pubDate>Sun, 06 Dec 2026 02:34:42 -0400</pubDate>';
+  const calls = [];
+  const fetchImpl = async url => {
+    calls.push(String(url));
+    return String(url) === outlet.feedUrl
+      ? new Response(rss([item('First', saved, edited), item('Second', missing, edited)]))
+      : new Response(null, {status:503});
+  };
+  const rows = await fetchHeadlines(outlet, fetchImpl, async (id, urls) => {
+    assert.equal(id, outlet.id);
+    assert.deepEqual(urls, [saved, missing]);
+    return {[saved]:original};
+  });
+  assert.deepEqual(calls, [outlet.feedUrl, missing]);
+  assert.deepEqual(rows.map(row => row.publishedAt), [original, null]);
 });
 
 test('The Energy Mix collects its own reporting from the internal-byline feed', () => {

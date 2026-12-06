@@ -7,6 +7,10 @@ const intervalMs = 15 * 60_000;
 const maxHeadlines = 2000;
 const abcLifetimeMs = 7 * 24 * 60 * 60_000;
 
+function headlineId(outletId, url) {
+  return createHash('sha256').update(outletId + '\n' + url).digest('hex');
+}
+
 function pruneExpiredAbc(db, date) {
   const cutoff = new Date(date.getTime() - abcLifetimeMs).toISOString();
   db.prepare("delete from headlines where outletId = 'abc-news' and (firstSeenAt <= ? or publishedAt <= ?)").run(cutoff, cutoff);
@@ -66,7 +70,15 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
 
   async function saveOutlet(outlet, db) {
     let items = [], error = null;
-    try { items = (await readOutlet(outlet)).slice(0, 100); }
+    async function lookupPublications(outletId, urls) {
+      const ids = urls.map(url => headlineId(outletId, url));
+      const rows = db.prepare(`
+        select url,publishedAt from headlines
+        where id in (select value from json_each(?)) and publishedAt is not null
+      `).all(JSON.stringify(ids));
+      return Object.fromEntries(rows.map(row => [row.url, row.publishedAt]));
+    }
+    try { items = (await readOutlet(outlet, fetch, lookupPublications)).slice(0, 100); }
     catch (cause) { error = String(cause?.message || 'The outlet feed could not be read.').slice(0, 300); }
     const captured = now();
     const at = captured.toISOString();
@@ -78,12 +90,16 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
         insert into headlines (id,outletId,title,url,publishedAt,firstSeenAt,author) values (?,?,?,?,?,?,?)
         on conflict(id) do update set author=coalesce(headlines.author,excluded.author),
           title=case when excluded.firstSeenAt < headlines.firstSeenAt then excluded.title else headlines.title end,
-          publishedAt=case when excluded.firstSeenAt < headlines.firstSeenAt then excluded.publishedAt else headlines.publishedAt end,
+          publishedAt=case
+            when excluded.outletId='ctv-news' then coalesce(headlines.publishedAt,excluded.publishedAt)
+            when excluded.firstSeenAt < headlines.firstSeenAt then excluded.publishedAt
+            else headlines.publishedAt end,
           firstSeenAt=min(headlines.firstSeenAt,excluded.firstSeenAt)
           where excluded.firstSeenAt < headlines.firstSeenAt or (headlines.author is null and excluded.author is not null)
+            or (excluded.outletId='ctv-news' and headlines.publishedAt is null and excluded.publishedAt is not null)
       `);
       for (const {title, url, publishedAt, author} of items) {
-        const id = createHash('sha256').update(outlet.id + '\n' + url).digest('hex');
+        const id = headlineId(outlet.id, url);
         if (cutoff && publishedAt && publishedAt <= cutoff) {
           // A later feed can supply a date for a previously undated story.
           db.prepare('delete from headlines where id=?').run(id);
