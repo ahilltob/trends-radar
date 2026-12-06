@@ -60,3 +60,18 @@ test('the action exchanges only its own identity and pins the relay destination'
   await rpc('sync',{limit:300});
   assert.equal(calls.length,3);
 });
+
+test('initial search has access to multiple batches of multilingual vectors', async () => {
+  const waiting = Array.from({length:110},(_,i)=>({id:i,text:'document '+i}));
+  let stored=0, atFirstPlan;
+  async function rpc(op,args) {
+    if (op==='sync') return {events:0,remaining:false};
+    if (op==='claimEmbeddings') return waiting.splice(0,args.limit);
+    if (op==='finishEmbeddings') { stored+=args.items.length; return args.items.length; }
+    if (op==='plan') { atFirstPlan??=stored; return 0; }
+    if (op==='claimReviews') return [];
+    throw Error('Unexpected operation.');
+  }
+  await processMatches({rpc,embed:async texts=>texts.map(()=>[1]),log(){}});
+  assert.equal(atFirstPlan,110);
+});

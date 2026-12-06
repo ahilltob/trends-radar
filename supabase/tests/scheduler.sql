@@ -64,3 +64,6 @@ rollback;
 \ir x-post-cache.sql
 \ir journal-pages.sql
 \ir news-headlines.sql
+\ir match-grants.sql
+\ir match-runner.sql
+\ir match-directions.sql

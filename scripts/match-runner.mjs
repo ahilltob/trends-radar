@@ -75,13 +75,24 @@ export async function processMatches({rpc, embed, review = judge, now = Date.now
     totals.events += sync.events;
     if (!sync.remaining) break;
   }
-  for (let round = 0; round < maxRounds && now() - start < duration; round++) {
+  async function indexBatch() {
     const lease = randomUUID();
     const docs = await rpc('claimEmbeddings', {lease,limit:48});
-    if (docs.length) {
-      const vectors = await embed(docs.map(d => d.text));
-      totals.embeddings += await rpc('finishEmbeddings', {lease,items:docs.map((doc,i) => ({id:doc.id,embedding:vectors[i]}))});
-    }
+    if (!docs.length) return 0;
+    const vectors = await embed(docs.map(d => d.text));
+    totals.embeddings += await rpc('finishEmbeddings', {lease,items:docs.map((doc,i) => ({id:doc.id,embedding:vectors[i]}))});
+    return docs.length;
+  }
+  // Index a broad selection before searching. Otherwise the earliest articles
+  // can only be compared to the first handful of trends to receive vectors.
+  const indexUntil = Math.min(now() + 90_000, start + duration / 2);
+  for (let batch = 0; batch < 24 && now() < indexUntil; batch++) {
+    if (await indexBatch() < 48) break;
+  }
+  log('Journal events ' + totals.events + ', new embeddings ' + totals.embeddings + ' before search');
+  for (let round = 0; round < maxRounds && now() - start < duration; round++) {
+    const lease = randomUUID();
+    const indexed = await indexBatch();
     const planned = await rpc('plan', {limit:64});
     totals.planned += planned;
     const pairs = await rpc('claimReviews', {lease,limit:8});
@@ -99,7 +110,7 @@ export async function processMatches({rpc, embed, review = judge, now = Date.now
       if (written === decisions.length) totals.matches += decisions.filter(d => d.verdict === 'match').length;
     }
     log('Matching totals ' + JSON.stringify(totals) + ' after ' + Math.round((now()-start)/1000) + 's');
-    if (!docs.length && !planned && !pairs.length) break;
+    if (!indexed && !planned && !pairs.length) break;
   }
   return totals;
 }
