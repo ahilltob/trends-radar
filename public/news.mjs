@@ -85,6 +85,71 @@ function relation(seen, publication) {
   return duration + (delta < 0 ? ' before publication' : ' after publication');
 }
 
+// Older and local-only reports can still show their original wording comparisons.
+// A report carrying reviews uses only accepted, source-specific decisions.
+export function headlineComparison(article, index, matchWords) {
+  const first = new Map();
+  if (Array.isArray(article.matchReviews)) {
+    const topics = new Map();
+    const anchor = Date.parse(article.publishedAt || article.firstSeenAt);
+    for (const review of article.matchReviews) {
+      if (review.verdict !== 'match' || !['google', 'x'].includes(review.source)) continue;
+      const at = Date.parse(review.seenAt);
+      if (!Number.isFinite(at) || !Number.isFinite(anchor) || Math.abs(at-anchor) > comparisonWindow) continue;
+      const id = review.topicId;
+      topics.set(id, index.topics.get(id) || {id, title:review.topicTitle});
+      if (!first.has(id)) first.set(id, {});
+      const hits = first.get(id);
+      if (!hits[review.source] || at < hits[review.source].at)
+        hits[review.source] = {source:review.source, locationId:review.locationId, at, time:review.seenAt};
+    }
+    return {matches:[...topics.values()], first};
+  }
+  const matches = matchWords(article.title);
+  const published = Date.parse(article.publishedAt);
+  for (const topic of matches) {
+    const hits = {};
+    for (const sighting of Number.isFinite(published) ? index.byTopic.get(topic.id) || [] : []) {
+      if (sighting.at < published-comparisonWindow) continue;
+      if (sighting.at > published+comparisonWindow) break;
+      if (!hits[sighting.source]) hits[sighting.source] = sighting;
+      if (hits.google && hits.x) break;
+    }
+    first.set(topic.id, hits);
+  }
+  return {matches, first};
+}
+
+function reviewEvidence(row, reviews) {
+  const groups = new Map();
+  for (const review of reviews) {
+    const key = JSON.stringify([review.topicTitle, review.verdict, review.reason, review.articleEvidence, review.trendEvidence]);
+    if (!groups.has(key)) groups.set(key, {review, sources:new Set()});
+    groups.get(key).sources.add(review.source);
+  }
+  return Array.from(groups.values(), group=>{
+    const {review} = group;
+    const platform = sources.filter(([key])=>group.sources.has(key)).map(([,name])=>name).join(' + ');
+    const articleLabel = row.title.includes(review.articleEvidence) ? 'Headline' : 'Publisher summary';
+    const material = [[articleLabel, review.articleEvidence], ['Trend wording', review.trendEvidence]];
+    const verdict = {different:'Different subject', unclear:'Unclear'}[review.verdict];
+    return (verdict ? '<p class="news-verdict">'+verdict+'</p>' : '')+
+    '<div class="news-evidence"><strong>'+escape(platform+' · '+review.topicTitle)+'</strong>'+
+    (review.reason ? '<p>'+escape(review.reason)+'</p>' : '')+
+    '<dl>'+material.filter(([,value])=>value).map(([name,value])=>
+      '<div><dt>'+name+'</dt><dd><q>'+escape(value)+'</q></dd></div>').join('')+'</dl></div>';
+  }).join('');
+}
+
+function otherReviews(row) {
+  const others = row.matchReviews?.filter(r=>r.verdict==='different' || r.verdict==='unclear') || [];
+  if (!others.length) return '';
+  const total=Number(row.matchReviewCounts?.different)+Number(row.matchReviewCounts?.unclear);
+  const shown=total>others.length ? others.length+' of '+total : String(others.length);
+  return '<details class="news-other-reviews"><summary>Other reviewed candidates ('+shown+')</summary>'+
+    reviewEvidence(row,others)+'</details>';
+}
+
 export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
   const reports = new Map();
   const analyses = new WeakMap();
@@ -142,26 +207,15 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
   function analyze(report) {
     const cached = analyses.get(report);
     if (cached?.index === ctx.index) return cached;
-    if (indexedReport !== ctx.index) {
+    const hasReviews=report.headlines.some(h=>Array.isArray(h.matchReviews));
+    if (indexedReport !== ctx.index && !hasReviews) {
       indexedReport=ctx.index; matcher=indexHeadlineTopics(ctx.data.topics);
     }
     const outlets = new Map(report.outlets.map(o=>[o.id,o]));
-    const rows = report.headlines.map(article => {
-      const matches=matcher(article.title);
-      const published=Date.parse(article.publishedAt);
-      const first = new Map();
-      for (const topic of matches) {
-        const hits={};
-        for (const sighting of Number.isFinite(published)?ctx.index.byTopic.get(topic.id) || []:[]) {
-          if (sighting.at < published-comparisonWindow) continue;
-          if (sighting.at > published+comparisonWindow) break;
-          if (!hits[sighting.source]) hits[sighting.source]=sighting;
-          if (hits.google && hits.x) break;
-        }
-        first.set(topic.id,hits);
-      }
+    const rows = report.headlines.map(saved => {
+      const article=hasReviews && !Array.isArray(saved.matchReviews) ? {...saved,matchReviews:[]} : saved;
       const publisher=outlets.get(article.outletId);
-      return {...article, matches, first, publisher, outlet:publisher?.name || article.outletId};
+      return {...article, ...headlineComparison(article,ctx.index,matcher), publisher, outlet:publisher?.name || article.outletId};
     }).sort((a,b)=>Date.parse(b.publishedAt || b.firstSeenAt)-Date.parse(a.publishedAt || a.firstSeenAt) || a.title.localeCompare(b.title));
     const result={index:ctx.index, rows, outlets};
     analyses.set(report,result);
@@ -174,7 +228,9 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
 
   function sourceLabels(row) {
     const labels=sources.filter(([s])=>sourceHits(row,s)).map(([,label])=>label);
-    return labels.join(' + ') || (row.publishedAt?'No overlap':'Undated');
+    if (!Array.isArray(row.matchReviews)) return labels.length ? 'Word overlap · '+labels.join(' + ') : row.publishedAt ? 'No overlap in this window' : 'Undated';
+    if (labels.length) return 'Matched · '+labels.join(' + ');
+    return row.matchReviews.length ? 'No confirmed match' : 'No review yet';
   }
 
   function renderDetails(row) {
@@ -187,14 +243,20 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     const title='<h3 id="news-selected-title">'+titleHtml(row)+'</h3>'+creditHtml(row);
     const newsTime='<dl class="news-dates"><div><dt>Published</dt><dd>'+(row.publishedAt?stamp(row.publishedAt):'Time unavailable')+'</dd></div>'+
       '<div><dt>First collected</dt><dd>'+stamp(row.firstSeenAt)+'</dd></div></dl>';
-    if (!topic) return metadata+title+newsTime+empty('No matching topic in the saved Google or X feeds.');
+    const reviewed=Array.isArray(row.matchReviews);
+    if (!topic) {
+      const message=reviewed
+        ? row.matchReviews.length ? 'None of the reviewed candidates was confirmed.' : 'No topic review has been saved for this headline yet.'
+        : 'No saved trend matches the wording of this headline.';
+      return metadata+title+newsTime+empty(message)+otherReviews(row);
+    }
     const chooser = row.matches.length > 1
       ? '<label class="news-topic-select">Matching topic <select id="news-topic">'+row.matches.map(t=>'<option value="'+escape(t.id)+'"'+(t.id===topic.id?' selected':'')+'>'+escape(t.title)+'</option>').join('')+'</select></label>'
       : '<p class="news-matched-topic">Matching topic <strong>'+escape(topic.title)+'</strong></p>';
     const hits=row.first.get(topic.id);
     const comparison=sources.map(([id,label])=>{
       const hit=hits[id];
-      let detail='<span>'+(row.publishedAt?'No first sighting in this window':'Publication time unavailable')+'</span>';
+      let detail='<span>'+(reviewed?'No confirmed match in this feed':row.publishedAt?'No first sighting in this window':'Publication time unavailable')+'</span>';
       if (hit) {
         const place=ctx.index.locations.get(hit.locationId);
         const kind=place && ({country:'country',state:'state',province:'province',territory:'territory',district:'district',metro:'metro',city:'city'})[place.kind];
@@ -206,8 +268,15 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     }).join('');
     const when=Date.parse(row.publishedAt);
     const actionTime=Number.isFinite(when)?'Opens at publication.':'Opens at the topic’s first saved sighting.';
-    return metadata+title+newsTime+chooser+'<h4>First seen in saved feeds</h4><p class="news-window">Within 24 hours before or after publication</p><div class="news-hits">'+comparison+'</div>'+
-      '<div class="news-action"><button class="news-replay" data-news-replay="'+escape(topic.id)+'">'+icon('loop',15)+'Open replay</button><span>'+actionTime+'</span></div>';
+    const evidence=reviewed ? '<section class="news-evidence-list"><h4>Why this matched</h4>'+
+      reviewEvidence(row,row.matchReviews.filter(r=>r.topicId===topic.id && r.verdict==='match'))+'</section>'
+      : '<p class="news-window">This comparison uses shared wording only.</p>';
+    const anchor=row.publishedAt ? 'publication' : 'the first headline collection';
+    const action=ctx.index.topics.has(topic.id)
+      ? '<div class="news-action"><button class="news-replay" data-news-replay="'+escape(topic.id)+'">'+icon('loop',15)+'Open replay</button><span>'+actionTime+'</span></div>'
+      : empty('The map has not loaded this topic yet.');
+    return metadata+title+newsTime+chooser+evidence+'<h4>First saved sighting in the comparison window</h4><p class="news-window">Within 24 hours before or after '+anchor+'</p><div class="news-hits">'+comparison+'</div>'+
+      action+otherReviews(row);
   }
 
   function headlineRow(h, current) {
@@ -272,7 +341,7 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     if (rec.error) notices.push((report?'Showing saved headlines. ':'')+'Headline feed unavailable. <button class="text-btn" data-news-retry>Retry</button>');
     if (!rec.error && rec.busy && !report) notices.push('Loading headlines…');
     if (report?.truncated) notices.push('Showing the most recent headlines in this window.');
-    if (ctx.data.mode==='sample') notices.push('Fictional headlines and outlets');
+    if (ctx.data.mode==='sample') notices.push('Fictional headlines and outlets · Prewritten example reviews');
     if (pickedOutlet==='abc-news' || report && !pickedOutlet && pickedDay<dayOf(Date.now()-7*86_400_000) && labels.some(o=>o.id==='abc-news'))
       notices.push('ABC headlines are available for seven days.');
     $('news-state').innerHTML=notices.join(' ');
@@ -302,7 +371,10 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
         return '<tr><th scope="row">'+(linkTo(o.homepage,o.name,'news-outlet-link') || escape(o.name))+'</th><td>'+dated.length+'</td>'+
           sources.map(([s])=>'<td>'+dated.filter(h=>sourceHits(h,s)).length+'</td>').join('')+'<td>'+any+'</td></tr>';
       }).join('');
-      $('news-summary').innerHTML='<p>Of each outlet’s dated headlines, how many mention a topic first seen in a saved feed within 24 hours before or after publication? Counts use the snapshots collected so far. Timing alone cannot establish whether coverage prompted searches or posts.</p>'+
+      const explanation=a.rows.some(h=>Array.isArray(h.matchReviews))
+        ? 'Google and X count dated headlines with a confirmed match in the 24 hours before or after publication. Either counts each headline once. Headlines awaiting review appear only under Dated.'
+        : 'Google and X count dated headlines with shared wording and a saved feed sighting within 24 hours before or after publication. Either counts each headline once.';
+      $('news-summary').innerHTML='<p>'+explanation+' Timing alone cannot establish whether a headline prompted searches or posts.</p>'+
         '<table><thead><tr><th scope="col">Outlet</th><th scope="col">Dated</th><th scope="col">Google</th><th scope="col">X</th><th scope="col">Either</th></tr></thead><tbody>'+body+'</tbody></table>';
     }
     boardKey=[pickedDay,pickedOutlet,pickedId,pickedTopic,pages].join('|');

@@ -1,0 +1,65 @@
+name: Match saved headlines
+on:
+  schedule:
+    - cron: '7,22,37,52 * * * *'
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/match-headlines.yml
+      - scripts/match-runner*
+      - supabase/functions/radar-match/review.mjs
+      - supabase/functions/radar-match-runner/**
+permissions:
+  contents: read
+  id-token: write
+concurrency:
+  group: match-headlines-main
+  cancel-in-progress: false
+jobs:
+  match:
+    if: github.repository == 'ahilltob/trends-radar' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RADAR_MODEL_DIR: /home/runner/.cache/radar-inference-v1
+      RADAR_SUPABASE_ANON_KEY: ${{ vars.RADAR_SUPABASE_ANON_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - name: Restore model weights
+        id: weights
+        uses: actions/cache/restore@v4
+        with:
+          key: radar-models-v1-${{ hashFiles('scripts/match-runner-setup.sh') }}
+          path: /home/runner/.cache/radar-inference-v1
+      - name: Check models and install the CPU runtime
+        run: bash scripts/match-runner-setup.sh
+      - name: Save verified weights for the next run
+        if: steps.weights.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          key: radar-models-v1-${{ hashFiles('scripts/match-runner-setup.sh') }}
+          path: /home/runner/.cache/radar-inference-v1
+      - name: Embed French and English text and review pairs locally
+        run: |
+          set -euo pipefail
+          server=$(find "$RUNNER_TEMP" -type f -name llama-server -print -quit)
+          test -n "$server"
+          export LD_LIBRARY_PATH="$(dirname "$server"):${LD_LIBRARY_PATH:-}"
+          "$server" --model "$RADAR_MODEL_DIR/judge.gguf" --alias radar-judge --host 127.0.0.1 --port 8087 \
+            --threads 4 --parallel 1 --ctx-size 16384 --no-webui --log-disable >"$RUNNER_TEMP/radar-model.log" 2>&1 &
+          pid=$!
+          trap 'kill "$pid" 2>/dev/null || true' EXIT
+          ready=
+          for i in {1..60}; do
+            kill -0 "$pid"
+            if curl --fail --silent http://127.0.0.1:8087/health >/dev/null; then ready=yes; break; fi
+            sleep 1
+          done
+          test "$ready" = yes
+          RADAR_PYTHON="$RUNNER_TEMP/radar-python/bin/python" node scripts/match-runner.mjs

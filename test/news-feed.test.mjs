@@ -37,6 +37,22 @@ test('TechCrunch keeps its supplied article link and credits the RSS byline', ()
     publishedAt:'2026-12-05T20:22:40.000Z', author:'River Stone'}]);
 });
 
+test('collects short plain-text RSS descriptions and Atom summaries, ignoring article bodies', () => {
+  const url = 'https://stateline.org/a';
+  const rows = parseHeadlines(rss([
+    item('Postal workers walk out', url, '<description><![CDATA[<p>Canada Post</p><p>workers &amp; families</p><style>not evidence</style>]]></description>' +
+      '<content:encoded>A full article</content:encoded><media:group><description>Unrelated</description></media:group>'),
+    item('No extra evidence', url+'2', '<description>No extra evidence</description>'),
+    item('Very long summary', url+'3', '<description>'+'🌎'.repeat(601)+'</description>')
+  ]), stateline);
+  assert.equal(rows[0].summary, 'Canada Post workers & families');
+  assert.equal(rows[1].summary, undefined);
+  assert.equal(rows[2].summary, '🌎'.repeat(600));
+  const atom = '<feed><entry><title>Headline</title><link href="'+url+'"/><summary type="xhtml"><div><p>First.</p><p>Next.</p>'+
+    '<script>unrelated</script></div></summary><content>Full article</content></entry></feed>';
+  assert.equal(parseHeadlines(atom, stateline)[0].summary, 'First. Next.');
+});
+
 test('CBC saves items marked for syndication and parses the publisher’s Eastern timestamp', () => {
   const url = 'https://www.cbc.ca/news/canada/example-9.1234';
   const fields = '<dc:creator>River Stone</dc:creator><pubDate>Sat, 05 Dec 2026 15:01:09 EST</pubDate>';

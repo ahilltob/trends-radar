@@ -81,7 +81,19 @@ async function callModel(task, credential, fetchImpl) {
     })
   });
   if (!result.ok) {
-    await result.body?.cancel();
+    if (result.status === 403) {
+      const rejected = await result.json().catch(() => null);
+      const detail = rejected?.error;
+      const type = String(detail?.type || detail?.code || '');
+      if (type === 'customer_verification_required' || /valid (?:credit card|payment method)|add a (?:card|payment method)/i.test(String(detail?.message || ''))) {
+        throw fail(503, 'Vercel AI Gateway requires account verification before using its free model.');
+      }
+      if (/free tier|paid tier|purchase .*credits/i.test(String(detail?.message || ''))) {
+        throw fail(503, 'Vercel AI Gateway has not enabled this model for the team’s free tier.');
+      }
+    } else {
+      await result.body?.cancel();
+    }
     throw fail(result.status === 429 ? 429 : 503, 'The matching model returned HTTP ' + result.status + '.');
   }
   const completion = await result.json();

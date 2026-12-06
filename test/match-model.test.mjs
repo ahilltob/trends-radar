@@ -40,7 +40,7 @@ function setup(job = {purpose:'review', pairs:[pair]}, options = {}) {
     assert.equal(chat.response_format.json_schema.strict, true);
     assert.equal(chat.messages[0].role, 'system');
     assert.equal(chat.messages[1].role, 'user');
-    if (options.status) return new Response('private provider details', {status:options.status});
+    if (options.status) return Response.json(options.error || 'private provider details', {status:options.status});
     return Response.json({sensitiveTrace:'private', choices:[{finish_reason:'stop', message:{content:'{"decisions":[]}',reasoning:'private'}}]});
   }
   async function invoke({body = raw, method = 'POST', headers = {}, asStream = false} = {}) {
@@ -96,4 +96,12 @@ test('a rate limit reaches the worker without leaking the provider response or r
   assert.equal(out.status, 429);
   assert.doesNotMatch(out.data.error, /private/);
   assert.equal(app.requests.filter(path => path.endsWith('/completions')).length, 1);
+});
+
+test('a Vercel account verification gate has a clear diagnosis and never exposes provider details', async () => {
+  const app = setup(undefined, {status:403, error:{error:{type:'customer_verification_required',message:'private diagnostic'}}});
+  const result = await app.invoke();
+  assert.equal(result.status, 503);
+  assert.match(result.data.error, /requires account verification/);
+  assert.doesNotMatch(result.data.error, /private/);
 });

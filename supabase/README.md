@@ -72,6 +72,32 @@ The first poll runs immediately. Each outlet has its own status in `radar_intern
 select radar_internal.stop_news_collection();
 ```
 
+## Match headlines to trends
+
+The production matcher runs in the public repository’s **Match saved headlines** GitHub Actions workflow every 15 minutes. It downloads pinned open-weight models, embeds French and English text with multilingual MiniLM, and checks candidate pairs with Qwen locally on the runner. The workflow authenticates to Supabase with its short-lived GitHub identity. The existing Supabase readers still serve the finished comparisons to the map.
+
+```sh
+supabase functions deploy radar-collect --use-api
+supabase functions deploy radar-news --use-api
+supabase functions deploy radar-match-runner --use-api
+```
+
+Apply the database migrations, deploy those Edge functions, and enable Actions in the repository. **Actions → Match saved headlines → Run workflow** runs an extra batch. The relay is restricted to the production repository and workflow on `main`. If you fork the app, update the project URL and expected repository identity in the runner and relay before enabling it.
+
+The worker searches in both directions within 24 hours on either side of publication. Google’s related wording and publisher summaries are included where available. It reviews the original wording and verifies that each quoted phrase occurs in the input text. Only the separate X post lookup can request example posts.
+
+Use the following query to see progress. A nonzero pending count is normal while the first batch of saved news and trends is being processed.
+
+```sql
+select count(*) filter (where verdict is null) as pending,
+       count(*) filter (where verdict = 'match') as matched,
+       count(*) filter (where verdict = 'different') as different,
+       count(*) filter (where verdict = 'unclear') as unclear
+from radar_internal.match_reviews;
+```
+
+To pause matching, disable **Match saved headlines** in GitHub Actions. Re-enable it to resume the queue. The existing news and trend collection schedules operate independently.
+
 ### Optional hosted X example posts
 
 Google-only hosting needs no X settings. For paid example posts, put `X_PAID_COLLECTION_ENABLED=true` and `X_BEARER_TOKEN` in the web server's private environment as well. Generate a separate cache credential on your computer:

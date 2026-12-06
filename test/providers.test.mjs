@@ -7,9 +7,14 @@ test('Google keeps the requested metro identity and reads topic titles from the 
   const feed = '<rss xmlns:ht="https://trends.google.com/trending/rss" xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
     + '<atom:link href="https://trends.google.com/trending/rss?geo=505" rel="self" type="application/rss+xml"/>'
     + '<item><title>Earth &amp; Moon</title><ht:approx_traffic>500+</ht:approx_traffic>'
-    + '<ht:news_item><ht:news_item_title>A different headline</ht:news_item_title></ht:news_item></item>'
+    + '<description>Related searches about the lunar mission</description>'
+    + '<ht:news_item><ht:news_item_title>B: A different headline &amp; context</ht:news_item_title></ht:news_item>'
+    + '<ht:news_item><ht:news_item_title>A: Another headline</ht:news_item_title></ht:news_item>'
+    + '<ht:news_item><ht:news_item_title>A: Another headline</ht:news_item_title></ht:news_item>'
+    + '<media:group><ht:news_item_title>Unrelated nested item</ht:news_item_title></media:group></item>'
     + '</channel></rss>';
-  assert.deepEqual(parseGoogleFeed(feed, '505'), [{title:'Earth & Moon', searchVolume:'500+'}]);
+  assert.deepEqual(parseGoogleFeed(feed, '505'), [{title:'Earth & Moon', searchVolume:'500+',
+    context:'Related searches about the lunar mission\nA: Another headline\nB: A different headline & context'}]);
   assert.throws(() => parseGoogleFeed(feed, 'US'), /505 feed for US/);
   assert.deepEqual(parseGoogleFeed('<rss><channel/></rss>', 'CA'), []);
   assert.throws(() => parseGoogleFeed('<html>Temporarily unavailable</html>', 'CA'), /invalid RSS/);

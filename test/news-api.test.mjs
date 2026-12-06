@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { newsWindow, sendNews } from '../server/news-api.mjs';
 import news from '../api/news.js';
+import { topicId } from '../server/store.mjs';
 
 test('news day uses Toronto midnight, including 23- and 25-hour dates', () => {
   const cases = [
@@ -40,6 +41,18 @@ test('outlet summaries only include sources in the active catalog', async () => 
   }));
   assert.equal(response.code,200);
   assert.deepEqual(response.body.status,[current]);
+});
+
+test('saved review evidence is paired with the map topic ID', async () => {
+  const response=res();
+  const review={source:'x',topicTitle:'#NorthernLights',verdict:'match',
+    articleEvidence:'aurora borealis',trendEvidence:'#NorthernLights',reason:'Two names for the same phenomenon.'};
+  await sendNews({method:'GET',url:'/api/news'},response,async()=>({
+    headlines:[{id:'saved',summary:'An aurora borealis',matchReviews:[review]}, {id:'legacy'}],status:[]
+  }));
+  assert.equal(response.code,200);
+  assert.deepEqual(response.body.headlines,[{id:'saved',summary:'An aurora borealis',
+    matchReviews:[{...review,topicId:topicId('Northern lights')}]}, {id:'legacy'}]);
 });
 
 test('Canadian and U.S. outlet metadata reaches the headline board with publisher credits', async () => {

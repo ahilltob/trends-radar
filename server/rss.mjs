@@ -9,8 +9,19 @@ export function decodeXml(value) {
   });
 }
 
-// Read only direct item fields. Nested media, article bodies and linked news
-// items can contain their own titles or URLs with entirely different meanings.
+const punctuation = { nbsp:' ', ndash:'–', mdash:'—', lsquo:'‘', rsquo:'’', ldquo:'“', rdquo:'”', hellip:'…' };
+
+export function plainFeedText(value) {
+  return decodeXml(value)
+    .replace(/<(script|style|figure)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, ' ')
+    .replace(/<\/?(?:p|br|div|li|hr)\b[^>]*>/gi, ' ')
+    .replace(/<\/?[a-z][a-z0-9:-]*(?:\s+[^<>]*)?\s*\/?>/gi, '')
+    .replace(/&(nbsp|ndash|mdash|lsquo|rsquo|ldquo|rdquo|hellip);/gi, (_, key) => punctuation[key.toLowerCase()])
+    .replace(/[\u0000-\u001f\u007f\s]+/g, ' ').trim();
+}
+
+// Nested fields are opt-in by full path. A related article title is context
+// for the current trend and must never replace the item's own title or URL.
 export function readRss(xml, { fields, malformed, onItem, onChannelLink, allowAtom = false, newsSitemap = false, maxChars = 2_000_000 }) {
   if (typeof xml !== 'string' || xml.length > maxChars) throw malformed();
   const tokens = /<!\[CDATA\[([\s\S]*?)\]\]>|<!--[\s\S]*?-->|<\?[\s\S]*?\?>|<\/(\w[\w:.-]*)\s*>|<(\w[\w:.-]*)((?:[^'"<>]|"[^"]*"|'[^']*')*)>|([^<]+)/gy;
@@ -35,6 +46,7 @@ export function readRss(xml, { fields, malformed, onItem, onChannelLink, allowAt
       const value = fieldText.trim().replace(/\s+/g, ' ');
       if (value && field === 'author') (item.authors ??= []).push(value);
       else if (value && field === 'category') (item.categories ??= []).push(value);
+      else if (value && field === 'relatedTitle') (item.relatedTitles ??= []).push(value);
       else if (value) item[field] = value;
       field = undefined;
     }
@@ -83,18 +95,25 @@ export function readRss(xml, { fields, malformed, onItem, onChannelLink, allowAt
         } else if (!(format === 'atom' && name === 'author')) {
           startField(fields[name]);
         }
+      } else if (format === 'rss' && item && stack.length === itemDepth+1 && Object.hasOwn(fields, stack.at(-1)+'/'+name)) {
+        startField(fields[stack.at(-1)+'/'+name]);
       } else if (format === 'atom' && stack.length === 3 && item && /^(?:atom:)?author$/.test(stack[2]) && name === 'name') {
         startField('author');
       } else if (stack.length === 2 && stack[1] === 'channel' && name === 'atom:link' && onChannelLink) {
         onChannelLink(attribute(attributes, 'rel'), attribute(attributes, 'href'));
       }
+      // Atom XHTML summaries and RSS descriptions can have real block tags
+      // instead of escaped markup. Keep adjacent paragraphs as distinct words.
+      if (field === 'summary' && /^(?:[\w-]+:)?(?:p|br|div|li|hr)$/i.test(name)) fieldText += ' ';
       stack.push(opening);
       if (/\/\s*$/.test(attributes)) closeElement(opening);
     } else if (closing) {
       closeElement(closing);
     } else if (cdata !== undefined || characters !== undefined) {
       if (!stack.length && token.trim()) throw malformed();
-      if (field) fieldText += cdata ?? decodeXml(characters);
+      if (field && !(field === 'summary' && stack.slice(fieldDepth).some(tag => /^(?:[\w-]+:)?(?:script|style|figure)$/i.test(tag)))) {
+        fieldText += cdata ?? decodeXml(characters);
+      }
     }
   }
   if (stack.length || (!hasChannel && format !== 'atom' && format !== 'sitemap')) throw malformed();

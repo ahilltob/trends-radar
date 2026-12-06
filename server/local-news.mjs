@@ -41,7 +41,7 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
           begin immediate;
           create table if not exists headlines (
             id text primary key, outletId text not null, title text not null,
-            url text not null, publishedAt text, firstSeenAt text not null, author text
+            url text not null, publishedAt text, firstSeenAt text not null, author text, summary text
           );
           create index if not exists headlines_time
             on headlines(coalesce(publishedAt,firstSeenAt) desc, id);
@@ -58,9 +58,9 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
             lastSuccessAt text, error text
           );
         `);
-        if (!db.prepare('pragma table_info(headlines)').all().some(column => column.name === 'author')) {
-          db.exec('alter table headlines add column author text');
-        }
+        const columns = db.prepare('pragma table_info(headlines)').all().map(column => column.name);
+        if (!columns.includes('author')) db.exec('alter table headlines add column author text');
+        if (!columns.includes('summary')) db.exec('alter table headlines add column summary text');
         db.exec('commit');
         return db;
       } catch (error) { db.close(); throw error; }
@@ -87,8 +87,9 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
       const cutoff = outlet.id === 'abc-news' ? pruneExpiredAbc(db, captured) : null;
       const expired = db.prepare('select 1 from expired_abc_ids where id=?');
       const insert = db.prepare(`
-        insert into headlines (id,outletId,title,url,publishedAt,firstSeenAt,author) values (?,?,?,?,?,?,?)
+        insert into headlines (id,outletId,title,url,publishedAt,firstSeenAt,author,summary) values (?,?,?,?,?,?,?,?)
         on conflict(id) do update set author=coalesce(headlines.author,excluded.author),
+          summary=coalesce(headlines.summary,excluded.summary),
           title=case when excluded.firstSeenAt < headlines.firstSeenAt then excluded.title else headlines.title end,
           publishedAt=case
             when excluded.outletId='ctv-news' then coalesce(headlines.publishedAt,excluded.publishedAt)
@@ -96,9 +97,10 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
             else headlines.publishedAt end,
           firstSeenAt=min(headlines.firstSeenAt,excluded.firstSeenAt)
           where excluded.firstSeenAt < headlines.firstSeenAt or (headlines.author is null and excluded.author is not null)
+            or (headlines.summary is null and excluded.summary is not null)
             or (excluded.outletId='ctv-news' and headlines.publishedAt is null and excluded.publishedAt is not null)
       `);
-      for (const {title, url, publishedAt, author} of items) {
+      for (const {title, url, publishedAt, author, summary} of items) {
         const id = headlineId(outlet.id, url);
         if (cutoff && publishedAt && publishedAt <= cutoff) {
           // A later feed can supply a date for a previously undated story.
@@ -107,7 +109,7 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
           continue;
         }
         if (cutoff && expired.get(id)) continue;
-        insert.run(id, outlet.id, title, url, publishedAt ?? null, at, author ?? null);
+        insert.run(id, outlet.id, title, url, publishedAt ?? null, at, author ?? null, summary || null);
       }
       db.prepare(`
         insert into outlet_status (outletId,lastAttemptAt,lastSuccessAt,error) values (?,?,?,?)
@@ -140,7 +142,7 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
     const asOf = now();
     pruneExpiredAbc(db, asOf);
     const rows = db.prepare(`
-      select id,outletId,title,url,publishedAt,firstSeenAt,author from headlines
+      select id,outletId,title,url,publishedAt,firstSeenAt,author,summary from headlines
       where coalesce(publishedAt,firstSeenAt) >= ? and coalesce(publishedAt,firstSeenAt) < ?
       order by coalesce(publishedAt,firstSeenAt) desc, id asc limit ?
     `).all(from, to, maxHeadlines + 1);
@@ -148,7 +150,7 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
       select a.value as outletId,s.lastAttemptAt,s.lastSuccessAt,s.error,h.publishedAt as latestPublishedAt,
         case when h.id is not null then json_object(
           'id',h.id,'outletId',h.outletId,'title',h.title,'url',h.url,'author',h.author,
-          'publishedAt',h.publishedAt,'firstSeenAt',h.firstSeenAt) end as latestHeadline
+          'publishedAt',h.publishedAt,'firstSeenAt',h.firstSeenAt,'summary',h.summary) end as latestHeadline
       from json_each(?) a left join outlet_status s on s.outletId=a.value
       left join headlines h on h.id=(
         select item.id from headlines item where item.outletId=a.value and item.publishedAt<=?

@@ -100,7 +100,9 @@ Google and X topic names are matched conservatively, including case, spacing and
 
 **Headlines** shows Canadian and American outlets separately for the selected Eastern calendar date. When an outlet has no headlines that day, its section can show its latest available headline with the publication date and a way to open that day. The daily totals only count articles from the selected day. Each publisher title links to its original article.
 
-**Compare** looks for topic names in the headline and shows the earliest matching saved feed sighting within 24 hours on either side of publication. In **Open replay**, the selected headline has its own publication marker on the shared Google and X timeline. The marker stays visible when switching sources or advancing into another day. If publication falls outside the saved trend history, the timeline extends to include it and identifies the gap in coverage. A headline without a publication timestamp has no publication marker.
+On the hosted app, **Compare** looks for related wording in the headline and the publisher’s short summary. It searches saved Google and X topics from the 24 hours before and after publication. A new trend also searches headlines that were already published. The model reviews the closest candidates and exact phrase matches. **Why this matched** shows the words that support each confirmed link. A story can match several topics or have no confirmed match.
+
+In **Open replay**, the selected headline has its own publication marker on the shared Google and X timeline. The marker stays visible when switching sources or advancing into another day. If publication falls outside the saved trend history, the timeline extends to include it and identifies the gap in coverage. A headline without a publication timestamp has no publication marker.
 
 Recent comparison windows may still be collecting, and an overlap can occur in either order. These counts cannot establish that an outlet caused people to search or post.
 
@@ -115,7 +117,7 @@ Publication time comes from the publisher. First collection time records when Tr
 
 For CTV, Replay uses the article’s labelled **Published** time. The collector reuses verified timestamps on later polls. For Radio-Canada it reads the original publication time from the newsroom’s news sitemap. Both publishers’ RSS feeds can show the time of a later edit.
 
-The offline file includes fictional desks and headlines. Locally, the live news archive is stored in `.radar-data/headlines.sqlite`. The hosted app reads from a separate Supabase news collector. [Hosted collection setup](supabase/README.md)
+The offline file includes fictional desks and prepared matching examples. Try **Headlines → Pacific Demo Desk → Green ribbons fill the sky above British Columbia**. The summary mentions *aurora borealis*, and the confirmed topic is *Northern lights*. A local news archive in `.radar-data/headlines.sqlite` uses a labelled wording comparison. [Hosted matching and collection setup](supabase/README.md)
 
 Run `node --test` for offline regression checks and `node scripts/build-offline.mjs` to rebuild the standalone demo. Geography sources are in **public/geo/SOURCES.txt** and artwork credits in **public/images/CREDITS.txt**.
 

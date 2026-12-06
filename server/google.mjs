@@ -1,4 +1,4 @@
-import { readRss } from './rss.mjs';
+import { plainFeedText, readRss } from './rss.mjs';
 import { GOOGLE_CATALOG, isGoogleFeedId } from '../public/geo/places.mjs';
 
 export { isGoogleFeedId };
@@ -13,22 +13,29 @@ function safeUrl(value) {
 }
 
 // The RSS feed's Google namespace adds news headlines and approximate volume
-// beneath each item. Read only direct item fields, never news headlines as trends.
+// beneath each item. Related headlines describe a trend but are not trends.
 export function parseGoogleFeed(xml, geo, { requireSelfGeo = false } = {}) {
   const malformed = () => new Error(`Google returned invalid RSS for ${geo}.`);
   const results = [];
   let identified = false;
   readRss(xml, {
-    malformed, fields: { title: 'title', 'ht:approx_traffic': 'searchVolume', link: 'url' },
+    malformed, fields: { title: 'title', 'ht:approx_traffic': 'searchVolume', link: 'url', description:'description',
+      'ht:news_item/ht:news_item_title': 'relatedTitle' },
     onChannelLink(rel, href) {
       if (rel !== 'self') return;
       const feedGeo = safeUrl(href)?.searchParams.get('geo');
       if (feedGeo && feedGeo.toUpperCase() !== geo) throw new Error(`Google returned the ${feedGeo} feed for ${geo}.`);
       if (feedGeo) identified = true;
     },
-    onItem(item) {
+    onItem({relatedTitles = [], description = '', ...item}) {
       if (!item.title) throw malformed();
       if (item.url) item.url = safeUrl(item.url)?.href;
+      const titles = [...new Set(relatedTitles.map(plainFeedText))].filter(title => title && title !== item.title);
+      // Sort within the supplied selection so a simple reordering doesn't
+      // create a second embedding for the same evidence.
+      const details = [plainFeedText(description), ...titles.slice(0,3).sort()];
+      const context = [...new Set(details)].filter(text => text && text !== item.title).join('\n');
+      if (context) item.context = Array.from(context).slice(0,600).join('').trimEnd();
       results.push(item);
     }
   });

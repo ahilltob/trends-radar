@@ -7,3 +7,11 @@ verify_jwt = false
 [functions.radar-news]
 # A scoped scheduler token must claim a news poll before publishers are read.
 verify_jwt = false
+
+[functions.radar-match]
+# The dormant Edge worker also checks its private scheduler credential.
+verify_jwt = true
+
+[functions.radar-match-runner]
+# The relay additionally checks the signed identity of the main-branch workflow.
+verify_jwt = true

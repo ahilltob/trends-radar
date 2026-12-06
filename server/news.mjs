@@ -1,4 +1,4 @@
-import { decodeXml, readRss } from './rss.mjs';
+import { plainFeedText, readRss } from './rss.mjs';
 import { resolveArticlePublications } from './article-publication.mjs';
 import { parseRadioCanadaSitemap } from './radio-canada.mjs';
 
@@ -69,13 +69,6 @@ export const NEWS_OUTLETS = [
 ];
 
 const maxBytes = 3_000_000;
-const punctuation = { nbsp:' ', ndash:'–', mdash:'—', lsquo:'‘', rsquo:'’', ldquo:'“', rdquo:'”', hellip:'…' };
-
-function headlineText(value) {
-  return decodeXml(value).replace(/<\/?[a-z][a-z0-9:-]*(?:\s+[^<>]*)?\s*\/?>/gi, '')
-    .replace(/&(nbsp|ndash|mdash|lsquo|rsquo|ldquo|rdquo|hellip);/gi, (_, key) => punctuation[key.toLowerCase()])
-    .replace(/[\u0000-\u001f\u007f]+/g, ' ').replace(/\s+/g, ' ').trim();
-}
 
 function articleUrl(value, outlet) {
   if (!value) return null;
@@ -109,6 +102,7 @@ export function parseHeadlines(xml, outlet) {
   readRss(xml, {
     fields: { title:'title', link:'link', guid:'guid', pubDate:'publishedAt', published:'publishedAt',
       'dc:date':'date', rights:'rights', 'dc:rights':'rights', author:'author', 'dc:creator':'author',
+      description:'summary', summary:'summary',
       ...(outlet.id === 'la-presse' ? {'dc:source':'newsroom'} : {}),
       ...(outlet.requiredCategory ? {category:'category'} : {}) },
     allowAtom:true,
@@ -120,18 +114,20 @@ export function parseHeadlines(xml, outlet) {
       if (outlet.requiredCategory && !item.categories?.includes(outlet.requiredCategory)) return;
       if (outlet.id === 'conversation-ca' &&
           !/^Licensed as Creative Commons\s*[-–—:]?\s*attribution,?\s*no derivatives\.?$/i.test(item.rights ?? '')) return;
-      const title = headlineText(item.title);
+      const title = plainFeedText(item.title);
       const guidLink = /^https?:\/\//i.test(item.guid ?? '') ? item.guid : null;
       const url = articleUrl(item.link, outlet) ?? articleUrl(guidLink, outlet);
       if (!title || title.length > 600 || !url || articles.has(url)) return;
       // CTV's feed can stamp edits as publications. Read the article's Published label after checking the archive.
       const publishedAt = outlet.id === 'ctv-news' ? null : publicationTime(item.publishedAt) ?? publicationTime(item.date);
-      const authors = new Set((item.authors ?? []).map(headlineText).filter(Boolean));
-      const newsroom = item.newsroom && headlineText(item.newsroom);
+      const authors = new Set((item.authors ?? []).map(plainFeedText).filter(Boolean));
+      const newsroom = item.newsroom && plainFeedText(item.newsroom);
       if (newsroom && newsroom !== outlet.name) authors.add(newsroom);
       const author = [...authors].join(' · ') || null;
       if ((!author && outlet.requireAuthor) || (author && author.length > 600)) return;
-      articles.set(url, {outletId:outlet.id, title, url, publishedAt, author});
+      const summary = Array.from(plainFeedText(item.summary ?? '')).slice(0,600).join('').trimEnd();
+      articles.set(url, {outletId:outlet.id, title, url, publishedAt, author,
+        ...(summary && summary.toLowerCase() !== title.toLowerCase() ? {summary} : {})});
     }
   });
   return [...articles.values()];

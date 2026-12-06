@@ -1,4 +1,5 @@
 import { NEWS_OUTLETS } from './news.mjs';
+import { topicId } from './store.mjs';
 
 const dayMs = 24 * 60 * 60 * 1000;
 const easternCalendar = new Intl.DateTimeFormat('en-CA', {
@@ -58,7 +59,12 @@ export async function sendNews(request, response, read) {
       ({id, name, country, homepage, credit, licenseUrl}));
     const activeIds = new Set(outlets.map(outlet => outlet.id));
     const status = result.status.filter(outlet => activeIds.has(outlet.outletId));
-    return send(200, { mode: 'live', ...bounds, outlets, ...result, status });
+    const headlines = result.headlines.map(article => Array.isArray(article.matchReviews) ? {
+      ...article, matchReviews: article.matchReviews.map(review => ({
+        ...review, topicId: topicId(review.topicTitle)
+      }))
+    } : article);
+    return send(200, { mode: 'live', ...bounds, outlets, ...result, headlines, status });
   } catch {
     return send(503, { error: 'Saved headlines are temporarily unavailable.' });
   }

@@ -92,7 +92,8 @@ test('CTV reuses verified dates after restart and fills an undated headline with
   let at = captured, date = null;
   const readOutlet = async (_outlet, _fetch, lookup) => {
     known.push(await lookup(outlet.id, [url, url+'absent']));
-    return [{title:date ? 'Updated headline' : 'First headline', url, publishedAt:date}];
+    return [{title:date ? 'Updated headline' : 'First headline', url, publishedAt:date,
+      summary:date === original ? 'First available summary' : date ? 'Edited summary' : null}];
   };
   const options = {directory,enabled:true,outlets:[outlet],readOutlet,now:() => new Date(at)};
   const first = createLocalNews(options);
@@ -110,6 +111,7 @@ test('CTV reuses verified dates after restart and fills an undated headline with
     assert.equal(headlines[0].title,'First headline');
     assert.equal(headlines[0].firstSeenAt,captured);
     assert.equal(headlines[0].publishedAt,original);
+    assert.equal(headlines[0].summary,'First available summary');
   } finally { await reopened.close(); }
 });
 

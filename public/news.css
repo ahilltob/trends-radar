@@ -58,6 +58,17 @@
 .news-matched-topic strong { margin-left: .5em; color: var(--ink); }
 #news-detail h4 { font-size: 14px; color: var(--ink); font-weight: 600; }
 .news-window { margin: 3px 0 10px; font-size: 12px; color: var(--muted); }
+.news-evidence-list { margin: 0 0 18px; }
+.news-evidence { margin: 9px 0; padding: 7px 0 7px 12px; border-left: 2px solid #698a7c; overflow-wrap: anywhere; }
+.news-evidence strong { color: var(--mint); font-size: 12px; }
+.news-evidence p { margin: 4px 0; color: var(--ink); font-size: 13px; line-height: 1.5; }
+.news-evidence dl { font-size: 12px; margin: 6px 0 0; }
+.news-evidence dl div { display: flex; flex-wrap: wrap; gap: 2px 8px; margin: 3px 0; }
+.news-evidence dt { color: var(--muted); }
+.news-evidence dd { margin: 0; min-width: 0; }
+.news-other-reviews { margin: 14px 0 0; font-size: 12px; }
+.news-other-reviews summary { cursor: pointer; color: var(--muted); }
+.news-verdict { margin: 11px 0 3px; font-weight: 600; }
 .news-hit { display: grid; grid-template-columns: 84px 1fr; gap: 12px; align-items: start; padding: 11px 0; border-top: 1px solid var(--line); }
 .news-source { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 580; }
 .news-hit > div { display:grid; gap: 4px; }
