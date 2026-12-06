@@ -1,5 +1,12 @@
 export const stepMs = 15 * 60_000;
 
+export function headlineReplayRange(feedStart, feedEnd, publication) {
+  const at = Date.parse(publication);
+  return Number.isFinite(at)
+    ? {start:Math.min(feedStart,at), end:Math.max(feedEnd,at)}
+    : {start:feedStart, end:feedEnd};
+}
+
 // Group crowded sightings for the chart, but anchor each bar at its first
 // real timestamp. A sighting at the very end has its own right-edge marker.
 export function timelineBars(rows, start, end) {

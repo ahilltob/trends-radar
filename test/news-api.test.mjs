@@ -32,6 +32,16 @@ test('invalid windows and unsupported methods do not read news', async () => {
   }
 });
 
+test('outlet summaries only include sources in the active catalog', async () => {
+  const response=res();
+  const current={outletId:'stateline',latestPublishedAt:null,latestHeadline:null};
+  await sendNews({method:'GET',url:'/api/news'},response,async()=>({
+    headlines:[],truncated:false,status:[current,{outletId:'retired',latestHeadline:{title:'Archived'}}]
+  }));
+  assert.equal(response.code,200);
+  assert.deepEqual(response.body.status,[current]);
+});
+
 test('hosted news reads saved metadata directly without loading maps or contacting publishers', async t => {
   for (const [key,value] of Object.entries({SUPABASE_URL:'https://radar.example',
     SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',RADAR_READ_TOKEN:'r'.repeat(43)})) {

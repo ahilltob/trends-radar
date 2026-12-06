@@ -39,11 +39,20 @@ test('local headlines persist across restarts and independent outlet failures', 
   assert.equal(initial.headlines[0].publishedAt, null);
   assert.equal(initial.headlines[0].firstSeenAt, captured);
   assert.match(initial.headlines[0].id, /^[0-9a-f]{64}$/);
+  assert.equal(initial.status[0].latestPublishedAt, from);
+  assert.deepEqual(initial.status[0].latestHeadline, {...initial.headlines[1]});
+  assert.equal(initial.status[1].latestHeadline, null);
+  // A quiet day can point back to the latest publication. Undated and future
+  // items do not displace it, even when collection succeeded more recently.
+  const quiet = await local.read('2026-11-29T00:00:00.000Z','2026-11-30T00:00:00.000Z');
+  assert.equal(quiet.headlines.length, 0);
+  assert.deepEqual(quiet.status,initial.status);
   at = '2026-12-01T13:45:00.000Z'; attempt++;
   await local.collect();
   const failed = await local.read(from, to);
   assert.deepEqual(failed.headlines, initial.headlines);
   assert.equal(failed.status[0].error, 'Upstream returned 503');
+  assert.deepEqual(failed.status[0].latestHeadline,initial.status[0].latestHeadline);
   assert.equal(failed.status[0].lastAttemptAt, at);
   assert.equal(failed.status[0].lastSuccessAt, captured);
   assert.equal(failed.status[1].lastSuccessAt, at);
@@ -109,6 +118,9 @@ test('ABC metadata expires after seven days across failed polls and offline rest
   const offline = createLocalNews({...options,enabled:false});
   const historical = await offline.read(...readRange);
   assert.deepEqual(historical.headlines.map(h => h.title), ['Archived']);
+  assert.equal(historical.status.find(s=>s.outletId==='abc-news').latestHeadline,null);
+  assert.equal(historical.status.find(s=>s.outletId==='abc-news').latestPublishedAt,null);
+  assert.deepEqual(historical.status.find(s=>s.outletId==='stateline').latestHeadline,{...historical.headlines[0]});
   await offline.close();
   fail = false;
   const resumed = createLocalNews({...options,enabled:true});
@@ -127,11 +139,12 @@ test('existing local archives migrate without losing the original publication or
   existing.prepare('insert into headlines values (?,?,?,?,?,?)').run('existing','stateline','Historical story','https://stateline.org/a',from,captured);
   existing.close();
   const local = createLocalNews({directory, enabled:false});
-  const {headlines} = await local.read(from, to);
+  const {headlines,status} = await local.read(from, to);
   assert.equal(headlines.length, 1);
   assert.equal(headlines[0].author, null);
   assert.equal(headlines[0].publishedAt, from);
   assert.equal(headlines[0].firstSeenAt, captured);
+  assert.equal(status.find(s=>s.outletId==='stateline').latestHeadline.id,'existing');
   await local.close();
 });
 
@@ -147,6 +160,8 @@ test('local collection limits each feed and reports truncation only beyond the r
     const exact = await local.read(from, to);
     assert.equal(exact.headlines.length, 2000);
     assert.equal(exact.truncated, false);
+    assert.equal(exact.status[0].latestPublishedAt,null);
+    assert.equal(exact.status[0].latestHeadline,null);
     await local.collect();
     const over = await local.read(from, to);
     assert.equal(over.headlines.length, 2000);

@@ -1,7 +1,23 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime } from '../public/timeline.mjs';
+import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, headlineReplayRange } from '../public/timeline.mjs';
 import { rankAt } from '../public/rank-history.mjs';
+
+test('opening a headline extends only the display range and keeps the exact publication and observation times', () => {
+  const start=Date.parse('2026-12-05T08:45:00Z');
+  const end=Date.parse('2026-12-05T23:00:00Z');
+  const before='2026-12-05T02:45:01Z';
+  const seen=Date.parse('2026-12-05T08:59:01.238Z');
+  const range=headlineReplayRange(start,end,before);
+  assert.deepEqual(range,{start:Date.parse(before),end});
+  assert.equal(timelineBars([{at:seen}],range.start,range.end)[0].at,seen);
+  assert.equal(rankAt([{at:seen,rank:1}],range.start),null);
+  const later='2026-12-06T11:22:33.012Z';
+  assert.deepEqual(headlineReplayRange(start,end,later),{start,end:Date.parse(later)});
+  for(const publication of [null,undefined,'unknown','2026-12-05T12:01:20Z']) {
+    assert.deepEqual(headlineReplayRange(start,end,publication),{start,end});
+  }
+});
 
 test('a bar starts exactly at its first saved sighting, including a delayed poll', () => {
   const start = Date.UTC(2026, 11, 5, 16);

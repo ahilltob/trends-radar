@@ -21,3 +21,19 @@ test('cached ABC headlines expire at seven days from the earlier timestamp', () 
   assert.deepEqual(final.report.headlines.map(h=>h.id),['other']);
   assert.equal(final.expiresAt,Infinity);
 });
+
+test('latest available ABC preview expires on a day with no published rows', () => {
+  const firstSeenAt = '2026-12-01T14:00:00Z', publishedAt = '2026-12-02T15:00:00Z';
+  const expires = Date.parse(firstSeenAt) + 7 * 86400_000;
+  const latestHeadline = {outletId:'abc-news', firstSeenAt, publishedAt};
+  const other = {outletId:'stateline', latestPublishedAt:publishedAt, latestHeadline:{...latestHeadline,outletId:'stateline'}};
+  const report = {headlines:[], status:[{outletId:'abc-news', latestPublishedAt:publishedAt, latestHeadline}, other]};
+  const before = currentNewsReport(report, expires-1);
+  assert.equal(before.report, report);
+  assert.equal(before.expiresAt, expires);
+  const after = currentNewsReport(report, expires);
+  assert.equal(after.report.status[0].latestPublishedAt, null);
+  assert.equal(after.report.status[0].latestHeadline, null);
+  assert.equal(after.report.status[1], other);
+  assert.equal(after.expiresAt, Infinity);
+});

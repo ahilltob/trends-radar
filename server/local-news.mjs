@@ -42,6 +42,8 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
           create index if not exists headlines_time
             on headlines(coalesce(publishedAt,firstSeenAt) desc, id);
           create index if not exists headlines_outlet on headlines(outletId);
+          create index if not exists headlines_outlet_publication
+            on headlines(outletId,publishedAt desc,id) where publishedAt is not null;
           create table if not exists expired_abc_ids (id text primary key);
           create trigger if not exists remember_expired_abc after delete on headlines
             when old.outletId = 'abc-news' begin
@@ -119,13 +121,25 @@ export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
   async function read(from, to) {
     const db = await database(false);
     if (!db) return {headlines:[], status:[], truncated:false};
-    pruneExpiredAbc(db, now());
+    const asOf = now();
+    pruneExpiredAbc(db, asOf);
     const rows = db.prepare(`
       select id,outletId,title,url,publishedAt,firstSeenAt,author from headlines
       where coalesce(publishedAt,firstSeenAt) >= ? and coalesce(publishedAt,firstSeenAt) < ?
       order by coalesce(publishedAt,firstSeenAt) desc, id asc limit ?
     `).all(from, to, maxHeadlines + 1);
-    const status = db.prepare('select outletId,lastAttemptAt,lastSuccessAt,error from outlet_status order by outletId').all();
+    const status = db.prepare(`
+      select a.value as outletId,s.lastAttemptAt,s.lastSuccessAt,s.error,h.publishedAt as latestPublishedAt,
+        case when h.id is not null then json_object(
+          'id',h.id,'outletId',h.outletId,'title',h.title,'url',h.url,'author',h.author,
+          'publishedAt',h.publishedAt,'firstSeenAt',h.firstSeenAt) end as latestHeadline
+      from json_each(?) a left join outlet_status s on s.outletId=a.value
+      left join headlines h on h.id=(
+        select item.id from headlines item where item.outletId=a.value and item.publishedAt<=?
+        order by item.publishedAt desc,item.id limit 1
+      ) order by a.value
+    `).all(JSON.stringify(outlets.map(outlet => outlet.id)), asOf.toISOString())
+      .map(row => ({...row, latestHeadline:JSON.parse(row.latestHeadline)}));
     return {headlines:rows.slice(0, maxHeadlines), status, truncated:rows.length > maxHeadlines};
   }
 

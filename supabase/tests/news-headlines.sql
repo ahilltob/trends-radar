@@ -73,6 +73,16 @@ begin
   if outlet->>'error'<>'Feed unavailable' or (outlet->>'lastSuccessAt')::timestamptz<>timestamptz '2003-05-01 09:15Z' then
     raise exception 'Last known successful poll was lost';
   end if;
+  report := public.read_trends_radar_news('2003-04-25','2003-04-26');
+  select value into strict outlet from jsonb_array_elements(report->'status') where value->>'outletId'='test-news';
+  if (outlet->>'latestPublishedAt')::timestamptz is distinct from timestamptz '2003-05-01 08:30Z'
+     or outlet->'latestHeadline' is distinct from item then
+    raise exception 'Quiet day lost the latest dated headline or its metadata';
+  end if;
+  select value into strict outlet from jsonb_array_elements(report->'status') where value->>'outletId'='test-other';
+  if outlet->'latestHeadline' is distinct from 'null'::jsonb or outlet->'latestPublishedAt' is distinct from 'null'::jsonb then
+    raise exception 'Never-successful outlet had a publication date or headline';
+  end if;
   begin
     perform public.read_trends_radar_news('2003-05-01','2003-05-09');
     raise exception 'Unbounded date window accepted';
@@ -82,11 +92,19 @@ $test$;
 reset role;
 -- Even between polls, expired ABC content cannot be retrieved for a past day.
 insert into radar_internal.news_headlines(id,outlet_id,title,url,published_at,first_seen_at) values
-  ('fixture-undated-digest','abc-news','Expired fixture','https://example.com/expired',null,now()-interval '7 days');
+  ('fixture-undated-digest','abc-news','Expired fixture','https://example.com/expired',null,now()-interval '7 days'),
+  ('fixture-expired-dated','abc-news','Expired dated fixture','https://example.com/expired-dated',now(),now()-interval '7 days'),
+  ('fixture-future-dated','abc-news','Future fixture','https://example.com/future-dated',now()+interval '1 day',now());
+insert into radar_internal.news_outlet_status(outlet_id,last_attempt_at)
+  values('abc-news',now()) on conflict(outlet_id) do nothing;
 set local role service_role;
 do $test$ begin
   if exists(select 1 from jsonb_array_elements(public.read_trends_radar_news(now()-interval '8 days',now()-interval '6 days')->'headlines') r
     where r->>'id'='fixture-undated-digest') then raise exception 'Expired publisher metadata returned'; end if;
+  if exists(select 1 from jsonb_array_elements(public.read_trends_radar_news(now()-interval '1 day',now())->'status') s
+      where s->'latestHeadline'->>'id' in ('fixture-undated-digest','fixture-expired-dated','fixture-future-dated')) then
+    raise exception 'Unavailable publisher metadata exposed in outlet summaries';
+  end if;
 end; $test$;
 reset role;
 update radar_internal.news_schedule set claimed_slot='2003-05-01 00:45Z';

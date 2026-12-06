@@ -3,10 +3,10 @@ import { SAMPLE, SAMPLE_POSTS, sampleRankHistory } from './sample.mjs';
 import { mountLive } from './live.mjs';
 import { renderMap, zoomMap, resetMap, focusMap } from './map.mjs';
 import { indexRankHistory, loadRankHistory, rankAt } from './rank-history.mjs';
-import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime } from './timeline.mjs';
+import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, headlineReplayRange } from './timeline.mjs';
 import { indexReport } from './replay-index.mjs';
 import { unpackLiveReport } from './observation-wire.mjs';
-import { mountNews } from './news.mjs';
+import { mountNews, headlineExpiry } from './news.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -40,14 +40,28 @@ const levelKinds = {
 };
 let liveController;
 let news;
+let pinnedHeadline = null, pinExpires = Infinity;
+let feedStart = state.start, feedEnd = state.end;
+function pinHeadline(article) {
+  pinnedHeadline = article;
+  pinExpires = article ? headlineExpiry(article) : Infinity;
+  const range = headlineReplayRange(feedStart, feedEnd, article?.publishedAt);
+  state.start = range.start;
+  state.end = range.end;
+  state.now = Math.max(state.start, Math.min(state.end, state.now));
+}
 function updateNews() {
+  if (pinnedHeadline && pinExpires <= Date.now()) pinHeadline(null);
   return news.update({view:state.view, data:state.data, index:reportIndex, topicId:state.topicId,
-    now:state.now, start:state.start, end:state.end});
+    now:state.now, start:state.start, end:state.end, pinnedHeadline, pinExpires});
 }
 
 const isSample = () => state.data.mode==='sample';
 const countryName = country => country === 'CA' ? 'Canada' : 'United States';
-const historyAt = time => currentHistory && time <= currentHistory.through ? currentHistory.index : null;
+const historyAt = time => currentHistory && Math.min(time,feedEnd) <= currentHistory.through ? currentHistory.index : null;
+const coverageNote = () => !pinnedHeadline ? '' :
+  state.now < (observations[0]?.at ?? feedStart) ? 'Before the first saved trend sighting' :
+  state.now > feedEnd ? 'After the last saved feed check' : '';
 function pause() { clearTimeout(interval); state.playing=false; renderPlay(); }
 function renderPlay() {
   $('play').innerHTML=icon(state.playing?'pause':'play',14)+'<span>'+(state.playing?'Pause':'Play')+'</span>';
@@ -124,7 +138,7 @@ function selectHistory() {
   const key = state.data.mode + '|' + state.topicId;
   const cached = rankCache.get(key);
   const revision = isSample() ? 'sample' : rankRevision;
-  const through = state.end;
+  const through = feedEnd;
   if (cached && (cached.revision === revision || cached.pending)) { currentHistory = cached; return; }
   // Keep existing, timestamped frames usable while a newer journal page loads.
   const entry = { revision, index: cached?.index, through: cached?.through ?? -Infinity, error: false };
@@ -240,6 +254,7 @@ function renderStories() {
 }
 const timeline = { rows: null, index: null, bars: [], stops: [] };
 function renderTimeline() {
+  const publicationTimes=updateNews();
   const { start, end, now } = state;
   const span = Math.max(1, end - start);
   const boundsChanged = start !== timeline.start || end !== timeline.end;
@@ -256,7 +271,6 @@ function renderTimeline() {
     timeline.lastPaint = -Infinity;
   }
   const index = currentHistory?.index;
-  const publicationTimes=updateNews();
   if (rowsChanged || timeline.index !== index || timeline.publicationTimes !== publicationTimes) {
     timeline.stops = replayStops(index, replayRows);
     if (publicationTimes.length) timeline.stops=[...new Set([...timeline.stops,...publicationTimes])].sort((a,b)=>a-b);
@@ -314,7 +328,8 @@ function renderSelection(){
   const rank=rankById.get(loc.id);
   const stamp=t=>shortDate.format(new Date(t))+' at '+formatTime(t)+' ET';
   const details=[];
-  if (!historyAt(state.now)) details.push(currentHistory?.error?'Feed positions unavailable':'Loading feed positions…');
+  if (coverageNote()) details.push(coverageNote());
+  else if (!historyAt(state.now)) details.push(currentHistory?.error?'Feed positions unavailable':'Loading feed positions…');
   else if (rank?.time) {
     const position=rank.rank!=null?'#'+rank.rank+(rank.total!=null?' of '+rank.total:''):'Unlisted';
     details.push(position+' · '+stamp(rank.time));
@@ -333,11 +348,13 @@ function selectPlace(id,focus=false){
   if(focus)focusMap($('map'),loc);
 }
 function renderFrame(){
+  if (pinnedHeadline && pinExpires <= Date.now()) pinHeadline(null);
   frame=replayRows.filter(row=>Date.parse(row.time)<=state.now);
   const firstSeen=new Map(frame.map(row=>[row.locationId,row.time]));
   rankById=new Map();
   const activeIds=new Set();
-  const history=historyAt(state.now);
+  const outside=coverageNote();
+  const history=outside ? null : historyAt(state.now);
   let googleCount=0;
   for (const place of places) {
     const rank=rankAt(history?.get(place.id),state.now);
@@ -351,7 +368,8 @@ function renderFrame(){
   }
   const newestIds=new Set(frame.filter(row=>Date.parse(row.time)>state.now-stepMs).map(row=>row.locationId));
   renderMap($('map'),{mode:'replay',locations:places,activeIds,newestIds,rankById,source:state.source,selectedId:state.selectedId,onSelect:id=>selectPlace(id),view:state.country});
-  if (currentHistory?.error) $('map-count').innerHTML='Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
+  if (outside) $('map-count').textContent=outside;
+  else if (currentHistory?.error) $('map-count').innerHTML='Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
   else if (currentHistory && !history) $('map-count').textContent='Loading positions…';
   else $('map-count').textContent=state.source==='both' ? googleCount+' Google · '+(activeIds.size-googleCount)+' X'
     : activeIds.size+' '+(activeIds.size===1?'feed':'feeds')+' listing this topic';
@@ -404,16 +422,19 @@ function setView(view) {
   render();
   window.scrollTo({top:0,behavior:'instant'});
 }
-function replayTopic(topicId, publicationTime=null) {
+function replayTopic(topicId, article=null) {
   if(!reportIndex.topics.has(topicId))return;
   pause();
+  pinHeadline(article);
   state.source='both';state.topicId=topicId;state.country='all';state.level='all';state.selectedId=null;
   state.search='';$('story-search').value='';
   const first=reportIndex.byTopic.get(topicId)?.[0];
-  if(Number.isFinite(publicationTime))state.now=Math.min(state.end,Math.max(state.start,publicationTime));
+  const publicationTime=Date.parse(article?.publishedAt);
+  if(Number.isFinite(publicationTime))state.now=publicationTime;
   else if(first)state.now=Date.parse(first.time);
   setView('replay');
   resetMap($('map'));
+  if(article)$('timeline-heading').closest('section').scrollIntoView({block:'nearest',behavior:'instant'});
 }
 const collectorInstructions='<p>In the project folder, copy <code>.env.example</code> to <code>.env</code>. Set <code>GOOGLE_LIVE_ENABLED=true</code> for Google. To authorize paid X reads, add your server-side <code>X_BEARER_TOKEN</code> and set <code>X_PAID_COLLECTION_ENABLED=true</code>. Restart the server with <code>node server/main.mjs</code>.</p>';
 function showStatusBody(status) {
@@ -474,17 +495,19 @@ function applyLive(data,initial){
   const min=rows.length?rows[0].at:(latestCapture||Date.now());
   const max=Math.max(min,lastAttempt,rows.at(-1)?.at || 0);
   rankRevision=data.revision ?? String(max);
-  state.start=Math.floor(min/stepMs)*stepMs; state.end=max;
+  feedStart=Math.floor(min/stepMs)*stepMs; feedEnd=max;
+  pinHeadline(pinnedHeadline);
   state.now=initial||firstBatch?state.end:Math.max(state.start,Math.min(state.end,state.now));state.data=data;
-  if(!reportIndex.topics.has(state.topicId))state.topicId=data.topics[0]?.id || null;
+  if(!reportIndex.topics.has(state.topicId)){pinHeadline(null);state.topicId=data.topics[0]?.id || null;}
 }
 function selectDataset(data) {
   pause();
+  pinHeadline(null);
   currentHistory=null;
   if(data.mode==='live')applyLive(data,true);
   else{
-    state.data=SAMPLE;useIndex(sampleIndex);state.start=Date.parse(SAMPLE.start);
-    state.end=Date.parse(SAMPLE.end);state.now=Date.parse(SAMPLE.initialTime);state.topicId='aurora';
+    state.data=SAMPLE;useIndex(sampleIndex);feedStart=Date.parse(SAMPLE.start);
+    feedEnd=Date.parse(SAMPLE.end);pinHeadline(null);state.now=Date.parse(SAMPLE.initialTime);state.topicId='aurora';
   }
   state.source='both';state.selectedId=null;state.country='all';state.level='all';state.search='';
   $('story-search').value='';
@@ -589,6 +612,7 @@ $('story-list').onclick=e=>{
   }
   const b=e.target.closest('[data-topic]');
   if(b){
+    pinHeadline(null);
     state.topicId=b.dataset.topic;state.selectedId=null;state.search='';$('story-search').value='';
     render();
     if(state.playing)startClock();
@@ -611,7 +635,7 @@ $('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.se
   }
   focusMap($('map'),loc);
 }};
-liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:replayTopic,onPosts:viewPosts});
+liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:id=>replayTopic(id),onPosts:viewPosts});
 news=mountNews({readApi,onReplay:replayTopic,onSeek:seekReplay,onOpen:()=>setView('news'),
   onLoad:()=>{if(state.view==='news')updateNews();else if(state.view==='replay'){renderFrame();if(state.playing)startClock();}}});
 render();

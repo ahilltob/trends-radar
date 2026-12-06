@@ -56,7 +56,9 @@ export async function sendNews(request, response, read) {
     const result = await read(bounds.from, bounds.to);
     const outlets = NEWS_OUTLETS.map(({id, name, country, homepage, credit, licenseUrl}) =>
       ({id, name, country, homepage, credit, licenseUrl}));
-    return send(200, { mode: 'live', ...bounds, outlets, ...result });
+    const activeIds = new Set(outlets.map(outlet => outlet.id));
+    const status = result.status.filter(outlet => activeIds.has(outlet.outletId));
+    return send(200, { mode: 'live', ...bounds, outlets, ...result, status });
   } catch {
     return send(503, { error: 'Saved headlines are temporarily unavailable.' });
   }
