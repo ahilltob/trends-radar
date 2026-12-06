@@ -3,3 +3,7 @@ project_id = "trends-radar"
 [functions.radar-collect]
 # The scheduler supplies its own scoped token, verified by the database claim.
 verify_jwt = false
+
+[functions.radar-news]
+# A scoped scheduler token must claim a news poll before publishers are read.
+verify_jwt = false

@@ -42,7 +42,7 @@ In **Edge Functions → Secrets**, set `X_BEARER_TOKEN` and `X_PAID_COLLECTION_E
 select radar_internal.start_collection('https://YOUR_PROJECT_REF.supabase.co', true);
 ```
 
-Run the first, Google-only start command to disable the X schedule. To pause all future collection and retain saved snapshots:
+Run the first, Google-only start command to disable the X schedule. To pause Google and X polling and retain saved snapshots:
 
 ```sql
 select radar_internal.stop_collection();
@@ -51,6 +51,26 @@ select radar_internal.stop_collection();
 The database generates its scheduler credential in Supabase Vault. The Node app's server can read the journal with the Supabase server-side credentials described in the project README. The standalone HTML keeps its bundled sample.
 
 The hosted map uses the private journal reader to load saved events in parallel on a cold start. Each group of pages reads up to the same sequence number. Subsequent requests read only newer events. Run `supabase db push` before deploying an updated web server so its reader function is available.
+
+## Collect news headlines
+
+After applying the database migrations, deploy the independent news worker from the project folder.
+
+```sh
+supabase functions deploy radar-news --use-api
+```
+
+In the project's SQL Editor, start its quarter-hour schedule.
+
+```sql
+select radar_internal.start_news_collection('https://YOUR_PROJECT_REF.supabase.co');
+```
+
+The first poll runs immediately. Each outlet has its own status in `radar_internal.news_outlet_status`. The database saves the first observed title and URL for each article, its credited author and publisher timestamp when available, and the time the collector first saw it. Returning to the same article in later polls preserves those original timestamps. ABC News links are available for at most seven days from publication or first capture, whichever is earlier. Expired entries are removed on each completed poll. Only their digests are retained to prevent old undated articles from reappearing. News uses the existing private scheduler credential and has a separate pause control.
+
+```sql
+select radar_internal.stop_news_collection();
+```
 
 ### Optional hosted X example posts
 

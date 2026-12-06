@@ -63,3 +63,4 @@ rollback;
 
 \ir x-post-cache.sql
 \ir journal-pages.sql
+\ir news-headlines.sql

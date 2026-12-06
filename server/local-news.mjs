@@ -1,0 +1,148 @@
+import { createHash } from 'node:crypto';
+import { access, mkdir } from 'node:fs/promises';
+import path from 'node:path';
+import { NEWS_OUTLETS, fetchHeadlines } from './news.mjs';
+
+const intervalMs = 15 * 60_000;
+const maxHeadlines = 2000;
+const abcLifetimeMs = 7 * 24 * 60 * 60_000;
+
+function pruneExpiredAbc(db, date) {
+  const cutoff = new Date(date.getTime() - abcLifetimeMs).toISOString();
+  db.prepare("delete from headlines where outletId = 'abc-news' and (firstSeenAt <= ? or publishedAt <= ?)").run(cutoff, cutoff);
+  return cutoff;
+}
+
+export function createLocalNews({directory, enabled, outlets = NEWS_OUTLETS,
+  readOutlet = fetchHeadlines, now = () => new Date()}) {
+  const filename = path.join(directory, 'headlines.sqlite');
+  let opening, pending, timer, closed = false;
+
+  // A fresh offline session does not create a database. The local reader also
+  // works after collection has been switched off and the server restarted.
+  async function database(write) {
+    if (!opening && !write) {
+      try { await access(filename); }
+      catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+    }
+    if (closed && !write) throw new Error('The headline store is closed.');
+    opening ??= (async () => {
+      if (write) await mkdir(directory, {recursive:true});
+      const { DatabaseSync } = await import('node:sqlite');
+      const db = new DatabaseSync(filename);
+      try {
+        db.exec(`
+          pragma busy_timeout = 5000;
+          pragma secure_delete = on;
+          begin immediate;
+          create table if not exists headlines (
+            id text primary key, outletId text not null, title text not null,
+            url text not null, publishedAt text, firstSeenAt text not null, author text
+          );
+          create index if not exists headlines_time
+            on headlines(coalesce(publishedAt,firstSeenAt) desc, id);
+          create index if not exists headlines_outlet on headlines(outletId);
+          create table if not exists expired_abc_ids (id text primary key);
+          create trigger if not exists remember_expired_abc after delete on headlines
+            when old.outletId = 'abc-news' begin
+              insert or ignore into expired_abc_ids (id) values (old.id);
+            end;
+          create table if not exists outlet_status (
+            outletId text primary key, lastAttemptAt text not null,
+            lastSuccessAt text, error text
+          );
+        `);
+        if (!db.prepare('pragma table_info(headlines)').all().some(column => column.name === 'author')) {
+          db.exec('alter table headlines add column author text');
+        }
+        db.exec('commit');
+        return db;
+      } catch (error) { db.close(); throw error; }
+    })().catch(error => { opening = null; throw error; });
+    return opening;
+  }
+
+  async function saveOutlet(outlet, db) {
+    let items = [], error = null;
+    try { items = (await readOutlet(outlet)).slice(0, 100); }
+    catch (cause) { error = String(cause?.message || 'The outlet feed could not be read.').slice(0, 300); }
+    const captured = now();
+    const at = captured.toISOString();
+    db.exec('begin immediate');
+    try {
+      const cutoff = outlet.id === 'abc-news' ? pruneExpiredAbc(db, captured) : null;
+      const expired = db.prepare('select 1 from expired_abc_ids where id=?');
+      const insert = db.prepare(`
+        insert into headlines (id,outletId,title,url,publishedAt,firstSeenAt,author) values (?,?,?,?,?,?,?)
+        on conflict(id) do update set author=coalesce(headlines.author,excluded.author),
+          title=case when excluded.firstSeenAt < headlines.firstSeenAt then excluded.title else headlines.title end,
+          publishedAt=case when excluded.firstSeenAt < headlines.firstSeenAt then excluded.publishedAt else headlines.publishedAt end,
+          firstSeenAt=min(headlines.firstSeenAt,excluded.firstSeenAt)
+          where excluded.firstSeenAt < headlines.firstSeenAt or (headlines.author is null and excluded.author is not null)
+      `);
+      for (const {title, url, publishedAt, author} of items) {
+        const id = createHash('sha256').update(outlet.id + '\n' + url).digest('hex');
+        if (cutoff && publishedAt && publishedAt <= cutoff) {
+          // A later feed can supply a date for a previously undated story.
+          db.prepare('delete from headlines where id=?').run(id);
+          db.prepare('insert or ignore into expired_abc_ids values (?)').run(id);
+          continue;
+        }
+        if (cutoff && expired.get(id)) continue;
+        insert.run(id, outlet.id, title, url, publishedAt ?? null, at, author ?? null);
+      }
+      db.prepare(`
+        insert into outlet_status (outletId,lastAttemptAt,lastSuccessAt,error) values (?,?,?,?)
+        on conflict(outletId) do update set
+          lastAttemptAt=max(lastAttemptAt,excluded.lastAttemptAt),
+          lastSuccessAt=case when lastSuccessAt is null or excluded.lastSuccessAt > lastSuccessAt
+            then excluded.lastSuccessAt else lastSuccessAt end,
+          error=case when excluded.lastAttemptAt >= lastAttemptAt then excluded.error else error end
+      `).run(outlet.id, at, error === null ? at : null, error);
+      db.exec('commit');
+    } catch (cause) { db.exec('rollback'); throw cause; }
+  }
+
+  function collect() {
+    if (!enabled || closed) return Promise.resolve();
+    if (!pending) {
+      pending = (async () => {
+        const db = await database(true);
+        const results = await Promise.allSettled(outlets.map(outlet => saveOutlet(outlet, db)));
+        const failed = results.find(result => result.status === 'rejected');
+        if (failed) throw failed.reason;
+      })().finally(() => { pending = null; });
+    }
+    return pending;
+  }
+
+  async function read(from, to) {
+    const db = await database(false);
+    if (!db) return {headlines:[], status:[], truncated:false};
+    pruneExpiredAbc(db, now());
+    const rows = db.prepare(`
+      select id,outletId,title,url,publishedAt,firstSeenAt,author from headlines
+      where coalesce(publishedAt,firstSeenAt) >= ? and coalesce(publishedAt,firstSeenAt) < ?
+      order by coalesce(publishedAt,firstSeenAt) desc, id asc limit ?
+    `).all(from, to, maxHeadlines + 1);
+    const status = db.prepare('select outletId,lastAttemptAt,lastSuccessAt,error from outlet_status order by outletId').all();
+    return {headlines:rows.slice(0, maxHeadlines), status, truncated:rows.length > maxHeadlines};
+  }
+
+  function start() {
+    if (timer || !enabled || closed) return;
+    const poll = () => collect().catch(error => console.error('Local headline collection failed:', error.message));
+    timer = setInterval(poll, intervalMs);
+    timer.unref();
+    poll();
+  }
+
+  async function close() {
+    clearInterval(timer);
+    if (closed) return;
+    closed = true;
+    try { await pending; } finally { (await opening)?.close(); }
+  }
+
+  return {read, start, close, collect};
+}

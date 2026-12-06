@@ -10,6 +10,8 @@ import { GOOGLE_LOCATIONS, fetchGoogleLocation } from './google.mjs';
 import { RadarStore } from './store.mjs';
 import { createSupabaseStore, supabaseConfigured } from './supabase.mjs';
 import { packFirstSightings } from '../public/observation-wire.mjs';
+import { readCloudNews, sendNews } from './news-api.mjs';
+import { createLocalNews } from './local-news.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const publicDir = path.join(root, 'public');
@@ -77,6 +79,10 @@ export async function createRadarServer({
 } = {}) {
   await store.load();
   const googleOn = enabledFlag(env.GOOGLE_LIVE_ENABLED);
+  const localNews = store.externalScheduler ? null : createLocalNews({
+    directory: store.directory ?? path.resolve(root, env.RADAR_DATA_DIR || '.radar-data'),
+    enabled: enabledFlag(env.NEWS_LIVE_ENABLED)
+  });
   const xOptIn = enabledFlag(env.X_PAID_COLLECTION_ENABLED);
   const xHasKey = Boolean(env.X_BEARER_TOKEN?.trim());
   const enabled = { google: googleOn, x: xOptIn && xHasKey };
@@ -271,6 +277,10 @@ export async function createRadarServer({
     } catch {
       return json(response, 400, { error: 'Invalid path.' });
     }
+    if (pathname === '/api/news') {
+      return sendNews(request, response, (from, to) =>
+        localNews ? localNews.read(from, to) : readCloudNews(store, from, to));
+    }
     if (store.externalScheduler && ['/api/status', '/api/live', '/api/replay', '/api/x/posts'].includes(pathname)) {
       try { await store.refresh(); }
       catch (error) { return json(response, 503, {error:cleanError(error)}); }
@@ -353,6 +363,7 @@ export async function createRadarServer({
   });
   server.once('listening', () => {
     if (store.externalScheduler) return;
+    localNews.start();
     for (const source of ['google', 'x']) {
       const last = store.cycles[source];
       const when = Date.parse(last?.nextScheduledAt) || (Date.parse(last?.startedAt) + minutes[source] * 60000) || Date.now();
@@ -363,7 +374,7 @@ export async function createRadarServer({
     stopping = true;
     for (const timer of timers.values()) clearTimeout(timer);
     const closed = server.listening ? new Promise(resolve => server.close(resolve)) : Promise.resolve();
-    await Promise.allSettled([closed, ...running.values()]);
+    await Promise.allSettled([closed, localNews?.close(), ...running.values()]);
   }
   return { server, handle, close, collectGoogleOnce };
 }

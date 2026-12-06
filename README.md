@@ -1,6 +1,6 @@
 # Trends Radar
 
-Browse the latest available Google and X trend lists in Canada and the U.S., then replay a topic across both sources on one map.
+Browse Google and X trends in Canada and the U.S., compare them with published headlines, and replay a topic across both sources on one map.
 
 ## Tuesday demo
 
@@ -10,6 +10,7 @@ Open **offline/Trends-Radar.html** in a current browser. It opens in **Live** wi
 2. From the opening map, you can also scroll in over southern Canada until provinces and states become clickable. Select **Ontario** for its Google list, then zoom closer and click **Toronto** or **Ottawa** for the city's X list. Click an X topic for example posts. Scroll out to return to broader map levels. The **+** and **−** controls also change levels.
 3. Choose the **Replay** button beside **Northern lights** or **#NorthernLights**. Select **Overlay** and scrub to **1:00 p.m. ET**. Ontario’s Google feed and Toronto’s X feed both list the topic at **#10**, so their symbols share a colour. At **2:00 p.m.** Toronto turns red at **#1**. At **3:00 p.m.** the topic drops out of Toronto’s list.
 4. Switch between **Google**, **X Trends**, and **Overlay**. All three keep the same story and time. Select a symbol or open **View all** to read its **first seen in this feed** timestamp.
+5. Open **Headlines** and compare **Moon mission countdown begins on the Florida coast** on December 1. The fictional publication time is **8:05 a.m. ET**. Choose **Open replay** and press **Play**. Florida's Google feed first lists the topic at **8:30**, followed by Miami's X feed at **9:00**.
 
 Google regions fill their province, territory, state, or district. Circles mark Google U.S. metros and diamonds mark X cities. A national feed colours the country and highlights its perimeter. Google and X have distinct national outlines in Overlay. Selecting a place shows its feed position and observation time.
 
@@ -65,6 +66,7 @@ Copy **.env.example** to **.env** beside **package.json**. On Windows, use `Copy
 
 | Source | Settings in .env | Collection |
 | --- | --- | --- |
+| News | `NEWS_LIVE_ENABLED=true` | Public headline feeds every 15 minutes. Restart the local server after changing the setting, then choose **Collected feeds**. |
 | Google | `GOOGLE_LIVE_ENABLED=true` | Public Trending Now RSS every 15 minutes for Canada, the U.S., Canadian provinces and territories, U.S. states and D.C., and the 13 U.S. metro markets listed below. |
 | X | `X_PAID_COLLECTION_ENABLED=true` and `X_BEARER_TOKEN=your_token` | Hourly country and supported city lists. Set both values when you want to authorize paid reads. |
 
@@ -93,6 +95,14 @@ Heat follows the topic’s position in the most recent successful list at or bef
 **First seen in this feed** records the earliest sighting even after a topic drops out. A timeline bar starts at the exact time of the first new sighting it contains. Select a bar to jump to that instant. Taller bars mean more feeds first listed the topic during that interval. Places can also change colour between bars as their ranks change. Scroll over the map to zoom while keeping the story and clock in place. All times are Eastern.
 
 Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants.
+
+## Comparing news and trends
+
+**Headlines** groups headlines by Eastern calendar date and outlet. Each publisher title links to its original article. **Compare** looks for topic names in the headline and shows the earliest matching saved feed sighting within 24 hours on either side of publication. The per-outlet counts use dated headlines from the selected day. Recent windows may still be collecting, and an overlap can occur in either order. These counts cannot establish that an outlet caused people to search or post.
+
+The news collector reads ABC News's U.S. headlines, The Conversation Canada, and Stateline every 15 minutes. It saves headline metadata, credits and links. Publisher times and the time Trends Radar first collected an item are separate. Articles without a publisher time are listed by their collection date and excluded from timed comparisons. ABC headlines are available for seven days. [ABC News RSS terms](https://abcnews.com/Technology/RSS/story?id=32076) · [The Conversation republishing guidelines](https://theconversation.com/ca/republishing-guidelines) · [States Newsroom republishing guidelines](https://statesnewsroom.com/republishing-guidelines/)
+
+The offline file includes fictional desks and headlines. Locally, the live news archive is stored in `.radar-data/headlines.sqlite`. The hosted app reads from a separate Supabase news collector. [Hosted collection setup](supabase/README.md)
 
 Run `node --test` for offline regression checks and `node scripts/build-offline.mjs` to rebuild the standalone demo. Geography sources are in **public/geo/SOURCES.txt** and artwork credits in **public/images/CREDITS.txt**.
 

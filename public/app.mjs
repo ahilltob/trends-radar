@@ -6,6 +6,7 @@ import { indexRankHistory, loadRankHistory, rankAt } from './rank-history.mjs';
 import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime } from './timeline.mjs';
 import { indexReport } from './replay-index.mjs';
 import { unpackLiveReport } from './observation-wire.mjs';
+import { mountNews } from './news.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -38,6 +39,11 @@ const levelKinds = {
   all: null, region: ['province','territory','state','district'], country: ['country'], metro: ['metro'], city: ['city'],
 };
 let liveController;
+let news;
+function updateNews() {
+  return news.update({view:state.view, data:state.data, index:reportIndex, topicId:state.topicId,
+    now:state.now, start:state.start, end:state.end});
+}
 
 const isSample = () => state.data.mode==='sample';
 const countryName = country => country === 'CA' ? 'Canada' : 'United States';
@@ -250,8 +256,11 @@ function renderTimeline() {
     timeline.lastPaint = -Infinity;
   }
   const index = currentHistory?.index;
-  if (rowsChanged || timeline.index !== index) {
+  const publicationTimes=updateNews();
+  if (rowsChanged || timeline.index !== index || timeline.publicationTimes !== publicationTimes) {
     timeline.stops = replayStops(index, replayRows);
+    if (publicationTimes.length) timeline.stops=[...new Set([...timeline.stops,...publicationTimes])].sort((a,b)=>a-b);
+    timeline.publicationTimes=publicationTimes;
     timeline.index = index;
   }
   if (boundsChanged) {
@@ -357,26 +366,30 @@ function renderFrame(){
 }
 function render() {
   const browsing=state.view==='live';
+  const headlines=state.view==='news';
   $('live-view').hidden=!browsing;
-  $('replay-view').hidden=browsing;
-  for(const view of ['live','replay']){
+  $('replay-view').hidden=state.view!=='replay';
+  $('news-view').hidden=!headlines;
+  for(const view of ['live','replay','news']){
     const tab=$('nav-'+view);
     tab.classList.toggle('current',state.view===view);
     if(state.view===view)tab.setAttribute('aria-current','page');else tab.removeAttribute('aria-current');
   }
-  document.title='Trends Radar | '+(browsing?'Live map':'Replay explorer');
-  $('view-title').textContent=browsing?'Live map':'Replay explorer';
+  const title=browsing?'Live map':headlines?'Headlines':'Replay explorer';
+  document.title='Trends Radar | '+title;
+  $('view-title').textContent=title;
   $('view-description').textContent=browsing
     ? 'Explore the latest Google searches and X conversations across Canada and the U.S.'
-    : 'Pick a story to replay its feed positions on Google and X.';
+    : headlines?'Compare publisher coverage with searches and conversations across Canada and the U.S.':'Pick a story to replay its feed positions on Google and X.';
   $('mode-label').textContent=isSample()?'Sample data':'Collected feeds';
   $('mode-button').classList.toggle('live',!isSample());
   for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('chosen',b.dataset.mode===state.data.mode);
   $('footer-status').textContent=isSample()?'Sample data · Fictional feed snapshots':'Collected data · Saved feed snapshots';
-  if(browsing){
+  if(browsing || headlines){
     document.documentElement.style.setProperty('--accent','#9de3cb');
     document.documentElement.style.setProperty('--accent-rgb','157,227,203');
-    liveController?.update(state.data);
+    updateNews();
+    if(browsing)liveController?.update(state.data);
     return;
   }
   for(const source of ['google','x','both'])$(source+'-tab').setAttribute('aria-pressed',String(state.source===source));
@@ -386,18 +399,19 @@ function render() {
 }
 function setView(view) {
   closeMenus();closeDialog();
-  if(view==='live')pause();
+  if(view!=='replay')pause();
   state.view=view;
   render();
   window.scrollTo({top:0,behavior:'instant'});
 }
-function replayTopic(topicId) {
+function replayTopic(topicId, publicationTime=null) {
   if(!reportIndex.topics.has(topicId))return;
   pause();
   state.source='both';state.topicId=topicId;state.country='all';state.level='all';state.selectedId=null;
   state.search='';$('story-search').value='';
   const first=reportIndex.byTopic.get(topicId)?.[0];
-  if(first)state.now=Date.parse(first.time);
+  if(Number.isFinite(publicationTime))state.now=Math.min(state.end,Math.max(state.start,publicationTime));
+  else if(first)state.now=Date.parse(first.time);
   setView('replay');
   resetMap($('map'));
 }
@@ -425,7 +439,7 @@ async function showStatus() {
   catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>'+showStatusBody(null);}
 }
 function showGuide(){
-  modal('Tuesday demo guide','<ol><li>In <strong>Live</strong>, open <strong>Canada</strong> to compare its national Google and X lists. Each list shows its latest snapshot time. You can also scroll in from the opening map to reveal provinces and states.</li><li>Click <strong>Ontario</strong> for provincial searches. Zoom closer and click <strong>Toronto</strong> or <strong>Ottawa</strong> for its city feed. Scroll out to return to a wider view. Click an X topic to see example posts.</li><li>Choose <strong>Replay</strong> beside a topic. Press <strong>Play</strong> in <strong>Overlay</strong> to see Google and X together. You can switch layers or scrub the shared clock.</li></ol><p>Colour shows the topic’s position in each feed at the replay time. Red means #1. The same position has the same colour on both sources. Select a country, region, metro circle or city diamond for its position, snapshot time and <strong>first seen in this feed</strong>.</p><p>Sample snapshots and posts are fictional. All times are Eastern.</p>');
+  modal('Tuesday demo guide','<ol><li>In <strong>Live</strong>, open <strong>Canada</strong> to compare its national Google and X lists. Each list shows its latest snapshot time. You can also scroll in from the opening map to reveal provinces and states.</li><li>Click <strong>Ontario</strong> for provincial searches. Zoom closer and click <strong>Toronto</strong> or <strong>Ottawa</strong> for its city feed. Scroll out to return to a wider view. Click an X topic to see example posts.</li><li>Choose <strong>Replay</strong> beside a topic. Press <strong>Play</strong> in <strong>Overlay</strong> to see Google and X together. You can switch layers or scrub the shared clock.</li><li>Open <strong>Headlines</strong> and choose <strong>Compare</strong> on a headline. Compare its publication time with the first saved Google and X sightings nearby in time. Choose <strong>Open replay</strong> to follow the topic on the map. Gold diamonds mark publisher timestamps.</li></ol><p>Colour shows the topic’s position in each feed at the replay time. Red means #1. The same position has the same colour on both sources. Select a country, region, metro circle or city diamond for its position, snapshot time and <strong>first seen in this feed</strong>.</p><p>Sample headlines, outlets, snapshots and posts are fictional. All times are Eastern.</p>');
 }
 async function viewPosts(topicId){
   const topic=reportIndex.topics.get(topicId); if(!topic)return;
@@ -487,6 +501,7 @@ function watchCollector(version){
       if (latest !== state.data) { applyLive(latest,false);render(); }
       else {
         if(state.view==='live') liveController?.updateStatus();
+        else updateNews();
         $('footer-status').textContent='Collected data · Saved feed snapshots';
       }
     }catch{if(version===modeVersion)$('footer-status').textContent='Collector unavailable · Showing saved snapshots';}
@@ -508,7 +523,7 @@ async function setMode(mode,automatic=false){
     if(!automatic && savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
     const data=await readLiveReport();if(version!==modeVersion)return;
     if(automatic && !data.status.google.enabled && !data.status.x.enabled && !data.latestFeeds?.length)return;
-    if(automatic && state.view==='replay')return;
+    if(automatic && state.view!=='live')return;
     selectDataset(data);watchCollector(version);
   }catch(err){if(version===modeVersion && !automatic)modal('Collected feeds unavailable','<p>'+esc(err.message)+'</p>'+collectorInstructions);}
 }
@@ -517,6 +532,7 @@ stampIcons();
 $('geo-menu').insertAdjacentHTML('beforeend','<div class="menu-heading">Location</div><select class="feed-select" id="feed-jump" aria-label="Find a feed"></select>');
 $('nav-live').onclick=()=>setView('live');
 $('nav-replay').onclick=()=>setView('replay');
+$('nav-news').onclick=()=>setView('news');
 $('status-btn').onclick=showStatus;$('help-btn').onclick=showGuide;$('show-all').onclick=allSightings;
 $('close-dialog').onclick=closeDialog;$('dialog').addEventListener('close',()=>dialogVersion++);
 $('dialog').addEventListener('click',e=>{if(e.target!==$('dialog'))return;const r=$('dialog').getBoundingClientRect();if(e.clientX<r.left||e.clientX>r.right||e.clientY<r.top||e.clientY>r.bottom)closeDialog();});
@@ -596,5 +612,7 @@ $('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.se
   focusMap($('map'),loc);
 }};
 liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:replayTopic,onPosts:viewPosts});
+news=mountNews({readApi,onReplay:replayTopic,onSeek:seekReplay,onOpen:()=>setView('news'),
+  onLoad:()=>{if(state.view==='news')updateNews();else if(state.view==='replay'){renderFrame();if(state.playing)startClock();}}});
 render();
 if(!offlineFile)setMode('live',true);

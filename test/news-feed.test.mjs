@@ -1,0 +1,74 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { NEWS_OUTLETS, fetchHeadlines, parseHeadlines } from '../server/news.mjs';
+import { headlineMatchesTopic, indexHeadlineTopics } from '../public/headline-match.mjs';
+
+const [conversation, stateline, abc] = NEWS_OUTLETS;
+const rss = items => '<rss><channel>' + items.join('') + '</channel></rss>';
+const item = (title, url, extras = '') => '<item><title>' + title + '</title><link>' + url + '</link>' + extras + '</item>';
+const time = 'Fri, 04 Dec 2026 03:00:47 -0500';
+
+test('RSS keeps publisher dates and bylines, deduplicates articles and ignores nested media titles', () => {
+  const extra = '<dc:creator>River &amp; Stone</dc:creator><pubDate>' + time + '</pubDate>' +
+    '<media:group><title>Other title</title><link>https://stateline.org/trailer</link></media:group>';
+  const rows = parseHeadlines(rss([
+    item('<![CDATA[The province’s <i>new</i> title &amp; ratings]]>', 'https://stateline.org/article?utm_source=rss#top', extra),
+    item('Duplicate', 'https://stateline.org/article'),
+    item('Missing exact date', 'https://stateline.org/other?id=4', '<pubDate>2026-12-02</pubDate>'),
+    item('Wrong host', 'https://stateline.org.example.com/path'),
+    item('Wrong credentials', 'https://reader@stateline.org/archive'),
+    item('Wrong scheme', 'javascript:alert(1)')
+  ]), stateline);
+  assert.deepEqual(rows, [
+    { outletId:'stateline', title:'The province’s new title & ratings', url:'https://stateline.org/article',
+      publishedAt:'2026-12-04T08:00:47.000Z', author:'River & Stone' },
+    { outletId:'stateline', title:'Missing exact date', url:'https://stateline.org/other?id=4', publishedAt:null, author:null }
+  ]);
+  const supplied = 'https://abcnews.go.com/US/story?id=123&amp;utm_source=rss';
+  assert.equal(parseHeadlines(rss([item('A headline', supplied)]), abc)[0].url, supplied.replace('&amp;', '&'));
+});
+
+test('Atom uses per-entry publication, alternate article link, reuse rights and every supplied byline', () => {
+  const head = '<feed xmlns="http://www.w3.org/2005/Atom"><updated>2026-12-05T01:22:00Z</updated>';
+  const body = '<entry><title>Montréal’s winter</title><published>2026-12-01T12:04:05Z</published>' +
+    '<updated>2026-12-04T12:04:05Z</updated><link rel="self" href="https://theconversation.com/feed-item"/>' +
+    '<link rel="alternate" type="text/html" href="https://theconversation.com/article-123?utm_source=rss"/>' +
+    '<author><name>Marie Roy, Université de Montréal</name><uri>https://example.org/bio</uri></author>' +
+    '<author><name>Sam West</name></author><content><title>Nested</title></content>' +
+    '<rights>Licensed as Creative Commons – attribution, no derivatives.</rights></entry>';
+  const [row] = parseHeadlines(head + body + '</feed>', conversation);
+  assert.deepEqual(row, {outletId:'conversation-ca', title:'Montréal’s winter', url:'https://theconversation.com/article-123',
+    publishedAt:'2026-12-01T12:04:05.000Z', author:'Marie Roy, Université de Montréal · Sam West'});
+  assert.deepEqual(parseHeadlines(head + body.replace(/<rights>.*?<\/rights>/, '') + '</feed>', conversation), []);
+  assert.deepEqual(parseHeadlines(head + body.replace('Licensed as Creative Commons', 'Not licensed as Creative Commons') + '</feed>', conversation), []);
+});
+
+test('invalid upstream documents and failed HTTP responses are distinguishable from an empty feed', async () => {
+  for (const invalid of ['<html>Unavailable</html>', '<rss><channel><item></channel></rss>', '<!DOCTYPE rss><rss><channel/></rss>']) {
+    assert.throws(() => parseHeadlines(invalid, abc), /invalid RSS/);
+  }
+  await assert.rejects(fetchHeadlines(abc, async () => new Response(null, {status:503})), /503/);
+  await assert.rejects(fetchHeadlines(abc, async () => new Response('small', {headers:{'Content-Length':'4000000'}})), /unreadable/);
+  const result = await fetchHeadlines(abc, async (url, options) => {
+    assert.equal(url, abc.feedUrl);
+    assert.equal(options.redirect, 'error');
+    return new Response('<rss><channel/></rss>');
+  });
+  assert.deepEqual(result, []);
+});
+
+test('matching uses whole contiguous words, meaningful singles and both directions of hashtag spelling', () => {
+  const titles = ['Cooper Flagg', 'Flag', 'Northern lights', '#WinterStorm', '#worldcupdraw', 'NASA', 'today',
+    'Breaking News', 'Canadian', 'Trump', 'Québec solidaire'];
+  const topics = titles.map((title, id) => ({id, title}));
+  const match = indexHeadlineTopics(topics);
+  assert.deepEqual(match('Cooper Flagg scores, then Cooper Flagg speaks').map(t => t.title), ['Cooper Flagg']);
+  assert.deepEqual(match('Canadiens de Montréal et Québec solidaire, avec NASA').map(t => t.title), ['NASA','Québec solidaire']);
+  assert.ok(headlineMatchesTopic('Le debat de Quebec solidaire', 'Québec solidaire'));
+  assert.deepEqual(match('What the #northernlights and a winter storm mean').map(t => t.title), ['Northern lights','#WinterStorm']);
+  assert.deepEqual(match('World Cup draw today').map(t => t.title), ['#worldcupdraw']);
+  assert.deepEqual(match('Will higher earnings trump the Canadian dollar?'), []);
+  assert.deepEqual(match('U.S. tariff talks with Trump resume').map(t => t.title), ['Trump']);
+  assert.deepEqual(match('Today: Breaking News'), []);
+  assert.deepEqual(match('Cooper had a different launch from Flagg'), []);
+});

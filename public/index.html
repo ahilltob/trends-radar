@@ -6,6 +6,7 @@
   <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%239de3cb'/%3E%3Cg fill='none' stroke='%230b2525' stroke-width='2'%3E%3Ccircle cx='16' cy='16' r='10'/%3E%3Ccircle cx='16' cy='16' r='6'/%3E%3Cpath d='m16 16 9-9'/%3E%3C/g%3E%3C/svg%3E">
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./live.css">
+  <link rel="stylesheet" href="./news.css">
 </head>
 <body>
   <header class="topbar"><div class="navinner">
@@ -14,6 +15,7 @@
     <nav class="topnav" aria-label="Workspace">
       <button class="nav-item current" id="nav-live" aria-current="page"><span data-icon="globe"></span>Live</button>
       <button class="nav-item" id="nav-replay"><span data-icon="loop"></span>Replay</button>
+      <button class="nav-item" id="nav-news"><span data-icon="stack"></span>Headlines</button>
     </nav>
     <button class="status-btn" id="status-btn" aria-label="Feed status"><span data-icon="activity" data-size="17"></span><span>Feed status</span></button>
     <button id="help-btn" class="help-btn" aria-label="Demo guide"><span data-icon="help" data-size="17"></span><span>Demo guide</span></button>
@@ -26,6 +28,18 @@
       </div>
     </div>
     <div id="live-view" aria-label="Live map and latest feeds"></div>
+    <section id="news-view" aria-label="Daily news headlines" hidden>
+      <div class="news-filters">
+        <label>Publication day <input type="date" id="news-date"></label>
+        <label>Outlet <select id="news-outlet"><option value="">All outlets</option></select></label>
+        <span id="news-state" role="status"></span>
+      </div>
+      <div class="news-layout">
+        <section class="card news-desk"><div class="news-card-head"><h2>Daily headlines</h2><span id="news-count" class="count-badge"></span></div><div id="news-rows"></div></section>
+        <section class="card news-detail-card" aria-labelledby="news-comparison-heading"><div class="news-card-head"><h2 id="news-comparison-heading">Coverage comparison</h2></div><div id="news-detail"></div></section>
+      </div>
+      <details class="card news-totals" id="news-totals"><summary>Compare outlets for this day</summary><div id="news-summary"></div></details>
+    </section>
     <div id="replay-view" class="dashboard" aria-label="Topic replay" hidden>
       <div class="dashboard-column map-column">
       <section class="card map-card" aria-labelledby="map-heading">
@@ -56,10 +70,11 @@
       <section class="card timeline-card" aria-labelledby="timeline-heading">
         <div class="timeline-head"><h2 id="timeline-heading"><span class="heading-icon" data-icon="clock"></span>Replay timeline</h2><span class="timeline-date"><span data-icon="calendar" data-size="15"></span><span id="date"></span></span></div>
         <div class="timeline-player"><button class="play-btn" id="play"><span data-icon="play" data-size="15"></span><span>Play</span></button><output id="time" for="scrubber"></output>
-          <div class="scrub-area"><div id="histogram" class="histogram" role="group" aria-label="First sightings by time"></div><input type="range" id="scrubber" min="0" max="40" step="any" value="20" aria-label="Replay time" aria-describedby="timeline-hint"><div id="time-ticks" aria-hidden="true"></div></div>
+          <div class="scrub-area"><div id="news-track" role="group" aria-label="Headline publication times" hidden></div><div id="histogram" class="histogram" role="group" aria-label="First sightings by time"></div><input type="range" id="scrubber" min="0" max="40" step="any" value="20" aria-label="Replay time" aria-describedby="timeline-hint"><div id="time-ticks" aria-hidden="true"></div></div>
           <button class="speed" id="speed" aria-label="Change playback speed">1×</button>
         </div>
         <p id="timeline-hint">Each bar starts at a new feed sighting. Select a bar to jump there.</p>
+        <div id="news-context" hidden></div>
       </section>
       </div>
       <div class="dashboard-column story-column">
