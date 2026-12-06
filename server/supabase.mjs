@@ -1,4 +1,9 @@
+import { setTimeout as sleep } from 'node:timers/promises';
 import { RadarStore } from './store.mjs';
+
+function networkError() {
+  return Object.assign(new Error('The Supabase journal could not be reached.'), {code:'NETWORK', retryable:true});
+}
 
 function credentials(env) {
   return {
@@ -56,11 +61,19 @@ export function createSupabaseStore(env, fetchImpl = fetch, options = {}) {
         redirect:'error', signal: AbortSignal.timeout(15_000)
       });
     } catch {
-      throw new Error('The Supabase journal could not be reached.');
+      throw networkError();
     }
     if (!response.ok) {
-      await response.body?.cancel();
-      throw new Error('Supabase journal returned HTTP ' + response.status + '. Check the migration and server credentials.');
+      let code;
+      if (response.status === 500) {
+        const details = await response.json().catch(() => null);
+        if (details?.code === '57014') code = '57014'; // Postgres canceled the statement.
+      } else {
+        await response.body?.cancel();
+      }
+      const status = response.status;
+      const retryable = code === '57014' || [408, 429, 502, 503, 504].includes(status);
+      throw Object.assign(new Error('Supabase journal returned HTTP ' + status + '.'), {status, code, retryable});
     }
     return response;
   }
@@ -109,12 +122,24 @@ class SupabaseStore extends RadarStore {
     this.refreshedAt = Date.now();
   }
   async readPages() {
+    // Share one retry budget across the entire read, including its first page.
+    const retryDelays = [150, 400];
     const fetchPage = async (after, through) => {
-      const response = await this.request('rpc/read_trends_radar_page', {
-        method:'POST', headers:{'Content-Type':'application/json'},
-        body:JSON.stringify({after_seq:after, through_seq:through})
-      });
-      return response.json();
+      for (;;) {
+        try {
+          const response = await this.request('rpc/read_trends_radar_page', {
+            method:'POST', headers:{'Content-Type':'application/json'},
+            body:JSON.stringify({after_seq:after, through_seq:through})
+          });
+          return await response.json().catch(error => {
+            if (error instanceof SyntaxError) throw new Error('Invalid Supabase journal response.');
+            throw networkError();
+          });
+        } catch (error) {
+          if (!error.retryable || !retryDelays.length) throw error;
+          await sleep(retryDelays.shift());
+        }
+      }
     };
     const first = await fetchPage(this.cursor, null);
     const { through, cursors } = first;
@@ -130,21 +155,30 @@ class SupabaseStore extends RadarStore {
     }
     const applyPage = (page, end) => {
       if (page.through !== through || !Array.isArray(page.rows)) throw new Error('Invalid Supabase journal page.');
+      let last = this.cursor;
+      for (const row of page.rows) {
+        if (!Array.isArray(row) || row.length !== 2 || !Number.isSafeInteger(row[0]) || row[0] <= last || row[0] > end) {
+          throw new Error('Invalid Supabase journal sequence.');
+        }
+        last = row[0];
+      }
+      if (last !== end) throw new Error('Incomplete Supabase journal page.');
       for (const [seq, payload] of page.rows) {
-        if (!Number.isSafeInteger(seq) || seq <= this.cursor || seq > end) throw new Error('Invalid Supabase journal sequence.');
         this.apply(payload);
         this.cursor = seq;
       }
-      if (this.cursor !== end) throw new Error('Incomplete Supabase journal page.');
     };
     applyPage(first, cursors[0] ?? through);
-    // Download concurrently, then reduce in commit order. A retry resumes
-    // after the last applied row, even if a later batch fails.
-    const parallelism = 6;
+    // Drain both requests before releasing the shared read. Keep every complete
+    // page preceding a failure so the next request can resume from that point.
+    const parallelism = 2;
     for (let start = 0; start < cursors.length; start += parallelism) {
       const batch = cursors.slice(start, start + parallelism);
-      const pages = await Promise.all(batch.map(after => fetchPage(after, through)));
-      for (const [i, page] of pages.entries()) applyPage(page, cursors[start + i + 1] ?? through);
+      const results = await Promise.allSettled(batch.map(after => fetchPage(after, through)));
+      for (const [i, result] of results.entries()) {
+        if (result.status === 'rejected') throw result.reason;
+        applyPage(result.value, cursors[start + i + 1] ?? through);
+      }
     }
   }
   async record(event) {

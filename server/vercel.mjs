@@ -1,32 +1,39 @@
 import { createRadarServer } from './main.mjs';
 import { createSupabaseStore } from './supabase.mjs';
 
-async function connect(pathname) {
+function hostedStore(pathname) {
   const { SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN } = process.env;
   if (!SUPABASE_URL || !SUPABASE_PUBLISHABLE_KEY || !RADAR_READ_TOKEN) {
     throw new Error('Configure the hosted map’s Supabase read connection.');
   }
-  const store = createSupabaseStore({ SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN }, fetch,
+  return createSupabaseStore({ SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN }, fetch,
     { trackRanks:pathname === '/api/replay' });
-  return createRadarServer({ store });
 }
 
 // Each function serves only its API route. Supabase Cron owns collection.
 export function hostedRoute(pathname) {
-  let app;
+  let store, app;
   return async function route(request, response) {
     try {
-      app ??= connect(pathname).catch(error => {
+      // Keep already-applied pages if a later one fails during a cold start.
+      store ??= hostedStore(pathname);
+      app ??= createRadarServer({ store }).catch(error => {
         app = undefined;
         throw error;
       });
       const { handle } = await app;
       const { search } = new URL(request.url, 'http://localhost');
       await handle({ method: request.method, headers: request.headers, url: pathname + search }, response);
-    } catch {
+    } catch (error) {
       if (response.headersSent) return response.destroy();
+      console.error('Hosted snapshot request failed', {
+        route: pathname, cursor: store?.cursor, status: error.status, code: error.code
+      });
       response.writeHead(503, { 'Content-Type': 'application/json; charset=utf-8', 'Cache-Control': 'no-store' });
-      response.end(JSON.stringify({ error: 'The hosted map cannot read its Supabase snapshots. Check the server’s read connection.' }));
+      const message = store
+        ? 'Saved snapshots are temporarily unavailable. Please try again.'
+        : 'The hosted map’s Supabase read connection needs configuration.';
+      response.end(JSON.stringify({ error: message }));
     }
   };
 }

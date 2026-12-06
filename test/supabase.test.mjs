@@ -50,7 +50,8 @@ test('partial or rejected reader credentials never fall back to privileged acces
     calls.push(url.pathname);
     return new Response('Upstream echo: ' + reader.RADAR_READ_TOKEN,{status:403});
   });
-  await assert.rejects(store.load(), error=>error.message.includes('403') && !error.message.includes(reader.RADAR_READ_TOKEN));
+  await assert.rejects(store.load(), error => error.status === 403 && error.code === undefined &&
+    !error.message.includes(reader.RADAR_READ_TOKEN));
   assert.deepEqual(calls, ['/rest/v1/rpc/read_trends_radar_page']);
 });
 
@@ -72,14 +73,75 @@ test('cold reader fetches concurrent pages against one committed revision, inclu
     active--;
     return Response.json({through:end, cursors, rows:visible.slice(0,1000)});
   });
-  await store.load();
+  await Promise.all([store.load(), store.load()]);
   assert.equal(calls.length,6);
-  assert.equal(maxActive,5);
+  assert.equal(maxActive,2);
   assert.equal(store.rankHistory.sequence,5890);
   assert.equal(store.cursor,rows.at(-2)[0]);
   await store.refresh(true);
   assert.equal(store.rankHistory.sequence,5891);
   assert.equal(store.cursor,rows.at(-1)[0]);
+});
+
+test('an initial SQL timeout retries the scoped read without changing its parameters', async () => {
+  const calls = [];
+  const store = createSupabaseStore(reader, async (_url, options) => {
+    calls.push(JSON.parse(options.body));
+    if (calls.length === 1) return Response.json({code:'57014'}, {status:500});
+    return Response.json({through:7, cursors:[], rows:[[7,event]]});
+  });
+  await store.load();
+  assert.deepEqual(calls, Array(2).fill({after_seq:0, through_seq:null}));
+  assert.equal(store.eventsApplied, 1);
+});
+
+test('concurrent pages share a retry budget and a later refresh resumes at the last complete page', async () => {
+  const calls = [];
+  let recovered = false;
+  const store = createSupabaseStore(reader, async (_url, options) => {
+    const {after_seq:after, through_seq:through} = JSON.parse(options.body);
+    calls.push([after, through]);
+    if (after === 1 || after === 2) {
+      if (calls.filter(([cursor]) => cursor === after).length === 1) {
+        if (after === 1) throw new Error('Dropped connection');
+        return new Response(null, {status:503});
+      }
+    }
+    if (after === 4 && !recovered) return Response.json({code:'57014'}, {status:500});
+    const cursors = through === null ? [1,2,3,4,5].filter(cursor => cursor > after) : [];
+    return Response.json({through:6, cursors, rows:[[after + 1,event]]});
+  });
+  await assert.rejects(store.load(), {status:500, code:'57014'});
+  assert.deepEqual(calls.map(([after]) => after).sort(), [0,1,1,2,2,3,4]);
+  assert.equal(store.cursor, 4);
+  assert.equal(store.eventsApplied, 4);
+  recovered = true;
+  await store.refresh(true);
+  assert.deepEqual(calls.slice(-2), [[4,null], [5,6]]);
+  assert.equal(store.eventsApplied, 6);
+});
+
+test('an incomplete page does not advance the resume cursor', async () => {
+  const store = createSupabaseStore(reader, async () => Response.json({through:7, cursors:[], rows:[[4,event]]}));
+  await assert.rejects(store.load(), /Incomplete/);
+  assert.equal(store.cursor, 0);
+  assert.equal(store.eventsApplied, 0);
+});
+
+test('an ambiguous append response is never automatically retried', async () => {
+  let calls = 0;
+  const store = createSupabaseStore(credentials, async () => {
+    calls++;
+    return new Response(null, {status:503});
+  });
+  await assert.rejects(store.record(event), /HTTP 503/);
+  assert.equal(calls, 1);
+});
+
+test('transport errors carry a fixed diagnostic code and omit upstream details', async () => {
+  const store = createSupabaseStore(reader, async () => { throw new Error(reader.RADAR_READ_TOKEN); });
+  await assert.rejects(store.request('rpc/read_trends_radar_page'), error => error.code === 'NETWORK' &&
+    error.status === undefined && !error.message.includes(reader.RADAR_READ_TOKEN));
 });
 
 test('Supabase journal tails stable sequence pages and uses the restricted append RPC', async () => {

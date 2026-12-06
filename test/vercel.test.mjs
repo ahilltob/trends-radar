@@ -33,9 +33,11 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push({ url: String(url), options });
-    if (unavailable) return new Response(null, { status: 503 });
     const { after_seq } = JSON.parse(options.body);
-    return Response.json({ through:1, cursors:[], rows:after_seq === 0 ? [[1,event]] : [] });
+    if (after_seq === 0) return Response.json({ through:2, cursors:[1],
+      rows:[[1,{ type:'directory', time, locations:[] }]] });
+    if (unavailable) return new Response(null, { status: 503 });
+    return Response.json({ through:2, cursors:[], rows:after_seq === 1 ? [[2,event]] : [] });
   });
 
   delete process.env.RADAR_READ_TOKEN;
@@ -45,7 +47,9 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   assert.equal((await invoke(live, '/api/live')).code, 503);
   unavailable = false;
 
+  const nextCall = calls.length;
   const result = await invoke(live, '/api/live');
+  assert.deepEqual(JSON.parse(calls[nextCall].options.body), { after_seq:1, through_seq:null });
   assert.equal(result.code, 200);
   assert.equal(result.headers['Cache-Control'], 'no-store');
   assert.equal(result.body.mode, 'live');

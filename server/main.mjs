@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
 import { fetchCachedXPosts } from './x-post-cache.mjs';
+import { sendXPosts } from './x-posts-api.mjs';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -281,7 +282,30 @@ export async function createRadarServer({
       return sendNews(request, response, (from, to) =>
         localNews ? localNews.read(from, to) : readCloudNews(store, from, to));
     }
-    if (store.externalScheduler && ['/api/status', '/api/live', '/api/replay', '/api/x/posts'].includes(pathname)) {
+    if (pathname === '/api/x/posts') {
+      return sendXPosts(request, response, {
+        env,
+        async findTitle(id) {
+          if (store.externalScheduler) await store.refresh();
+          return store.xSearchTitles.get(id);
+        },
+        async readPosts(id, title) {
+          if (store.externalScheduler) {
+            return fetchCachedXPosts({ topicId: id, title, fetchPosts: xClient.fetchPosts,
+              request: store.request, token: env.RADAR_X_CACHE_TOKEN });
+          }
+          const cached = posts.has(id);
+          if (!cached) {
+            const lookup = xClient.fetchPosts(title).then(result => ({
+              posts: result.slice(0, 10), fetchedAt: isoNow()
+            })).catch(error => { posts.delete(id); throw error; });
+            posts.set(id, lookup);
+          }
+          return { ...await posts.get(id), cached };
+        }
+      });
+    }
+    if (store.externalScheduler && ['/api/status', '/api/live', '/api/replay'].includes(pathname)) {
       try { await store.refresh(); }
       catch (error) { return json(response, 503, {error:cleanError(error)}); }
     }
@@ -314,41 +338,6 @@ export async function createRadarServer({
         return json(response, 200, { mode: 'live', revision, locations, ...rest, firstSightings, status: status() });
       }
       return json(response, 200, { mode: 'live', revision, locations, ...report, status: status() });
-    }
-    if (pathname === '/api/x/posts') {
-      if (request.method !== 'GET') return json(response, 405, { error: 'Post lookup requires a GET request.' });
-      if (request.headers['sec-fetch-site'] === 'cross-site' ||
-          (request.headers.origin && request.headers.origin !== 'http://' + request.headers.host &&
-           request.headers.origin !== 'https://' + request.headers.host)) {
-        return json(response, 403, { error: 'Open this topic in Trends Radar.' });
-      }
-      if (!enabled.x) return json(response, 503, { error: xOptIn ? 'The X bearer token is missing.' : 'Paid X collection is off.' });
-      const id = url.searchParams.get('topic');
-      const title = store.xSearchTitles.get(id);
-      if (!title) return json(response, 404, { error: 'This topic has no collected X trend.' });
-      if (store.externalScheduler) {
-        try {
-          const result = await fetchCachedXPosts({topicId:id, title, fetchPosts:xClient.fetchPosts,
-            request:store.request, token:env.RADAR_X_CACHE_TOKEN});
-          return json(response, 200, result);
-        } catch (error) {
-          return json(response, error.status || 502, {error:cleanError(error)});
-        }
-      }
-      const cached = posts.has(id);
-      if (!cached) {
-        const lookup = xClient.fetchPosts(title).then(result => ({
-          posts: result.slice(0, 10), fetchedAt: isoNow()
-        })).catch(error => { posts.delete(id); throw error; });
-        posts.set(id, lookup);
-      }
-      let result;
-      try {
-        result = await posts.get(id);
-      } catch (error) {
-        return json(response, error.status || 502, { error: cleanError(error) });
-      }
-      return json(response, 200, { ...result, cached });
     }
     if (pathname.startsWith('/api/')) return json(response, 404, { error: 'Unknown API endpoint.' });
     return serveFile(request, response, pathname);
