@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { ASK_LIMITS, runAskAgent } from '../server/ask-agent.mjs';
+import { AskServiceError, ASK_LIMITS, runAskAgent } from '../server/ask-agent.mjs';
 
 const asOf = '2026-12-01T13:45:00Z';
 const evidence = { title: 'Moon mission in Florida Google', topicId: 'moon', source: 'google', placeId: 'US-FL', time: asOf };
@@ -12,6 +12,16 @@ function plan(list = queries) {
   ];
 }
 const message = (text, annotations=[]) => ({ type:'message', role:'assistant', content:[{type:'output_text',text,annotations}] });
+
+test('reports actionable provider failures without including raw upstream text', async () => {
+  for (const [status,code,expected] of [[401,'invalid_api_key',/API key/],[429,'insufficient_quota',/credit balance/],
+    [429,'rate_limit_exceeded',/rate-limited/],[400,'invalid_request_error',/planning request/]]) {
+    const run = runAskAgent({question:'What is trending?', context:{mode:'live'}, lookup:async()=>({}), apiKey:'test',
+      fetchImpl:async()=>Response.json({error:{code,message:'private provider text'}},{status})});
+    await assert.rejects(run, error => error instanceof AskServiceError && expected.test(error.message)
+      && !error.message.includes('private provider text'));
+  }
+});
 function setup({ outputs, mode='live', lookupResult, signal }) {
   const calls = [], reads = [];
   const request = runAskAgent({

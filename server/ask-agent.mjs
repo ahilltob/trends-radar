@@ -80,30 +80,54 @@ function evidenceForModel(results) {
   return { sources, packed };
 }
 
-async function askOpenAI(fetchImpl, key, body, signal) {
+// Only our own messages reach the site. Upstream error text can contain credentials.
+export class AskServiceError extends Error {}
+
+function rejection(status, info, stage) {
+  if (status === 401) return 'OpenAI rejected the API key. Check the production OPENAI_API_KEY.';
+  if (status === 403) return 'OpenAI denied this project access. Check the API key permissions and model access.';
+  if (status === 404) return 'OpenAI could not find the configured model for this project. Check model access.';
+  if (['insufficient_quota','billing_hard_limit_reached','billing_not_active'].includes(info?.code) ||
+      info?.type === 'insufficient_quota' || status === 402) return 'The OpenAI API project has no available spending quota. Check its credit balance and billing limits.';
+  if (status === 429) return 'OpenAI temporarily rate-limited this request. Try again later.';
+  if (status === 400 || status === 422) {
+    const field = typeof info?.param === 'string' && /^(?:tools|input|model|include|tool_choice|reasoning|max_output_tokens|max_tool_calls|service_tier)(?:[.\[\]a-zA-Z0-9_]{0,75})$/.test(info.param)
+      ? ' (' + info.param + ')' : '';
+    return 'OpenAI rejected the ' + stage + ' request' + field + '.';
+  }
+  return 'OpenAI could not complete the ' + stage + ' request (HTTP ' + status + ').';
+}
+
+async function askOpenAI(fetchImpl, key, body, signal, stage) {
   signal.throwIfAborted();
   const response = await fetchImpl(endpoint, {
     method: 'POST', redirect: 'error', signal,
-    headers: { Authorization: 'Bearer ' + key, 'Content-Type': 'application/json' },
+    headers: { Authorization: 'Bearer ' + key.trim(), 'Content-Type': 'application/json' },
     body: JSON.stringify({
       model: ASK_MODEL, store: false, service_tier: 'default', reasoning: { effort: 'low' },
       max_output_tokens: ASK_LIMITS.outputTokens, ...body
     })
   });
-  if (!response.ok) throw new Error('The AI service is unavailable (' + response.status + ').');
+  if (!response.ok) {
+    const info = await response.json().catch(() => null);
+    throw new AskServiceError(rejection(response.status, info?.error, stage));
+  }
   const data = await response.json();
-  if (data.status !== 'completed' || !Array.isArray(data.output)) throw new Error('The AI service returned an incomplete answer.');
+  if (data.status !== 'completed' || !Array.isArray(data.output)) {
+    const reason = data.incomplete_details?.reason === 'max_output_tokens' ? ' within the response length limit' : '';
+    throw new AskServiceError('OpenAI did not finish the ' + stage + ' step' + reason + '.');
+  }
   return data.output;
 }
 
 function readQueries(output) {
   const calls = output.filter(item => item.type === 'function_call');
-  if (calls.length !== 1 || calls[0].name !== savedTool.name || !calls[0].call_id) throw new Error('The AI did not select a saved-data lookup.');
+  if (calls.length !== 1 || calls[0].name !== savedTool.name || !calls[0].call_id) throw new AskServiceError('The AI did not select a saved-data lookup.');
   let queries;
   try { queries = JSON.parse(calls[0].arguments).queries; } catch {}
-  if (!Array.isArray(queries) || !queries.length || queries.length > ASK_LIMITS.lookups) throw new Error('The requested saved-data lookup was invalid.');
+  if (!Array.isArray(queries) || !queries.length || queries.length > ASK_LIMITS.lookups) throw new AskServiceError('The requested saved-data lookup was invalid.');
   const scoped = queries.map(query => {
-    if (!query || !kinds.includes(query.kind)) throw new Error('The requested saved-data lookup was invalid.');
+    if (!query || !kinds.includes(query.kind)) throw new AskServiceError('The requested saved-data lookup was invalid.');
     const result = { kind: query.kind };
     for (const key of ['topic', 'place', 'from', 'to']) {
       if (text(query[key], 220)) result[key] = text(query[key], 220);
@@ -203,7 +227,7 @@ export async function runAskAgent({ question, context, history = [], lookup, api
   const plan = await askOpenAI(fetchImpl, apiKey, {
     instructions: planning, input, tools: [savedTool], tool_choice: { type: 'function', name: savedTool.name },
     parallel_tool_calls: false, include: ['reasoning.encrypted_content']
-  }, stop);
+  }, stop, 'planning');
   const { callId, queries } = readQueries(plan);
   const results = [];
   for (const query of queries) {
@@ -213,6 +237,9 @@ export async function runAskAgent({ question, context, history = [], lookup, api
     stop.addEventListener('abort', aborted, { once:true });
     try {
       results.push(await Promise.race([lookup(query, { signal: stop }), cancellation.promise]));
+    } catch (error) {
+      if (stop.aborted) throw error;
+      throw new AskServiceError('The AI could not read the requested ' + query.kind.replaceAll('_',' ') + ' from the saved records.');
     } finally {
       stop.removeEventListener('abort', aborted);
     }
@@ -225,6 +252,6 @@ export async function runAskAgent({ question, context, history = [], lookup, api
     instructions: answering + '\n' + webInstructions,
     input: [...input, ...plan, { type: 'function_call_output', call_id: callId, output: JSON.stringify(evidence.packed) }],
     ...(replay ? {} : { tools: [{ type: 'web_search', search_context_size: 'low' }], max_tool_calls: ASK_LIMITS.webActions })
-  }, stop);
+  }, stop, 'answer');
   return renderAnswer(final, evidence.sources, replay);
 }

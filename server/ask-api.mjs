@@ -1,5 +1,5 @@
 import { createAskRecords } from './ask-records.mjs';
-import { runAskAgent } from './ask-agent.mjs';
+import { AskServiceError, runAskAgent } from './ask-agent.mjs';
 import { reserveAskBudget } from './ask-budget.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
 
@@ -81,8 +81,10 @@ export async function sendAsk(request, response, {
       try {
         const result = await run({...input, lookup, apiKey:env.OPENAI_API_KEY});
         return reply(200, result);
-      } catch {
-        notice = 'The AI service could not complete this question. This answer uses saved records.';
+      } catch (error) {
+        const message = error instanceof AskServiceError ? error.message :
+          error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';
+        notice = message + ' This answer uses saved records.';
       }
     }
     const result = await answerFromRecords({...input, lookup, topics:store.topics});
