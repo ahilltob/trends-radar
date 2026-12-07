@@ -41,7 +41,7 @@ function setup({ outputs, mode='live', lookupResult, signal, question='Where did
       assert.equal(options.headers.Authorization,'Bearer unit-test-key');
       calls.push(JSON.parse(options.body));
       const output = outputs.shift();
-      assert.ok(output, 'A third model request exceeded the budget');
+      assert.ok(output && calls.length <= ASK_LIMITS.responses, 'Unexpected model request');
       return Response.json({status:'completed',output});
     }
   });
@@ -269,13 +269,15 @@ test('a named campaign uses its Canadian X snapshot and a translated, dated orga
     lookupResult:q=>q.kind === 'topic_history' ? {kind:q.kind,rows:[row],sources:[current]} :
       {kind:q.kind,rows:q.kind==='place_trends'?[{title:'Petition 451-01325'}]:[],sources:[]},
     readPages:async()=>[article],
-    outputs:[[{type:'web_search_call',action:{type:'search',sources:[{url}]}}],[message(JSON.stringify({claims:[{
+    outputs:[[{type:'web_search_call',action:{type:'search',sources:[{url}]}}],[],[message(JSON.stringify({claims:[{
       kind:'background', statement:'In October, the organizers asked supporters to post using #ExtendTS2023.',
       support:[{sourceId:1,quote:excerpt}]}]}))]]});
   const result = await request;
   assert.deepEqual(reads.map(q=>q.kind),['topic_history','headlines','place_trends']);
   assert.equal(reads[0].topic,tag);
   assert.equal(reads[2].to,seen);
+  assert.equal(calls[1].tool_choice,'required');
+  assert.equal(calls[2].tools,undefined);
   assert.deepEqual(JSON.parse(calls[0].input[0].content),{topic:tag,localDate:'December 6, 2026',
     audience:'Canada',platform:'x',otherTopicsInSameSnapshot:['Petition 451-01325']});
   assert.equal(result.researchStatus,'context');
@@ -283,4 +285,22 @@ test('a named campaign uses its Canadian X snapshot and a translated, dated orga
   assert.match(result.answer,/December 6, 2026/);
   assert.doesNotMatch(result.answer,/search result/i);
   assert.deepEqual(result.sources,[{url,title:article.title},current]);
+});
+
+test('a background page prompts a new date-specific search whose reporting is available for the final answer', async () => {
+  const base = {url:'https://civic.org/about',title:'About our campaign',publishedAt:null,excerpt:'Residents have advocated for more frequent buses for years.'};
+  const update = {url:'https://civic.org/news/december-vote',title:'Council vote announced',publishedAt:asOf,
+    excerpt:'On Tuesday council votes on the residents’ request to extend evening bus service.'};
+  const search = page=>[{type:'web_search_call',action:{type:'search',sources:[page]}}];
+  const {request,calls} = setup({question:'Why is this trending?',readPages:async hits=>
+    hits.map(hit=>hit.url===base.url ? base : update),
+    outputs:[search(base),search(update),[message(JSON.stringify({claims:[{kind:'likely_trigger',
+      statement:'The upcoming council vote likely renewed interest in evening bus service.',
+      support:[{sourceId:2,quote:update.excerpt}]}]}))]]});
+  const result = await request;
+  assert.equal(calls[0].max_tool_calls + calls[1].max_tool_calls,4);
+  assert.equal(JSON.parse(calls[1].input[0].content).backgroundAlreadyRead[0].site,'civic.org');
+  assert.equal(JSON.parse(calls[2].input[0].content).pages.length,2);
+  assert.match(result.answer,/^The upcoming council vote/);
+  assert.equal(result.sources[0].url,update.url);
 });

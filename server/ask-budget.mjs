@@ -1,7 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
 // The reserved allowance is intentionally larger than an expected Luna query.
-// Two bounded Responses, at most four web actions, 2k output tokens per call.
+// At most four web actions per question. An optional second discovery call
+// may precede a tool-free synthesis of up to four bounded publisher excerpts.
 // Keep the server and SQL reservation in sync if these limits or prices change.
 export const ASK_QUESTION_CENTS = 65;
 
