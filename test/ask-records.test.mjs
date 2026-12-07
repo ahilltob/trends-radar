@@ -6,6 +6,22 @@ import { RadarStore, topicId } from '../server/store.mjs';
 const stamp = clock => '2026-12-01T' + clock + ':00.000Z';
 const at = (clock, mode = 'replay') => ({mode, asOf:stamp(clock)});
 
+test('Google research leads come from the selected topic, place and historical poll', async () => {
+  const store = new RadarStore();
+  const record = (where, time, rows) => store.apply({type:'feed',source:'google',locationId:where,time:stamp(time),rows});
+  record('CA','13:00',[{title:'Example',context:'Earlier reporting'}]);
+  record('CA','14:00',[{title:'Other',context:'Unrelated story'}, {title:'Example',context:'Latest reporting'}]);
+  record('US','13:30',[{title:'Example',context:'Another place'}]);
+  const lookup = createAskRecords({store, readNews:async()=>({headlines:[]})});
+  const query = {kind:'topic_history',topic:'Example',place:'CA',source:'google'};
+  for (const [time,expected,poll] of [['13:45','Earlier reporting','13:00'],['14:05','Latest reporting','14:00']]) {
+    const result = await lookup(query,at(time));
+    assert.equal(result.rows[0].googleRelatedText,expected);
+    assert.equal(result.rows[0].googleRelatedAt,stamp(poll));
+  }
+  assert.doesNotMatch(JSON.stringify(store.report()),/Earlier reporting|Latest reporting/);
+});
+
 function fixture() {
   const store = new RadarStore();
   const add = (locationId, time, titles) => store.apply({type:'feed',

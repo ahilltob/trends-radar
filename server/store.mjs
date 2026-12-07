@@ -18,9 +18,9 @@ export function topicId(title) {
 }
 
 export class RadarStore {
-  constructor(directory, { trackRanks = true } = {}) {
+  constructor(directory, { trackRanks = true, trackGoogleContext = true } = {}) {
     this.directory = directory;
-    this.rankHistory = trackRanks ? new RankHistory() : null;
+    this.rankHistory = trackRanks ? new RankHistory(trackGoogleContext) : null;
     this.firstObservations = new Map();
     this.latestByLocation = { google: new Map(), x: new Map() };
     this.topics = new Map();
@@ -132,7 +132,7 @@ export class RadarStore {
       }
     }
 
-    this.rankHistory?.record(source, locationId, time, rankedTopics);
+    this.rankHistory?.record(source, locationId, time, rankedTopics, event.rows);
     const latest = this.latestByLocation[source];
     if (!latest.has(locationId) || time >= latest.get(locationId).time) {
       latest.set(locationId, { source, locationId, time, rows });

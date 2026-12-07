@@ -7,7 +7,7 @@ function hostedStore(pathname) {
     throw new Error('Configure the hosted map’s Supabase read connection.');
   }
   return createSupabaseStore({ SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN }, fetch,
-    { trackRanks:pathname === '/api/replay' || pathname === '/api/ask' });
+    { trackRanks:pathname === '/api/replay' || pathname === '/api/ask', trackGoogleContext:pathname === '/api/ask' });
 }
 
 // Each function serves only its API route. Supabase Cron owns collection.

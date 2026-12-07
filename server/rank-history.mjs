@@ -21,12 +21,13 @@ function snapshotsFor(polls, topic, start, end) {
 }
 
 export class RankHistory {
-  constructor() {
+  constructor(trackGoogleContext = false) {
     this.feeds = new Map();
     this.sequence = 0;
+    this.googleText = trackGoogleContext ? new Map() : null;
   }
 
-  record(source, locationId, time, topics) {
+  record(source, locationId, time, topics, rows) {
     const key = JSON.stringify([source, locationId]);
     let feed = this.feeds.get(key);
     if (!feed) {
@@ -38,7 +39,17 @@ export class RankHistory {
       if (topic && !feed.firstSequence.has(topic)) feed.firstSequence.set(topic, sequence);
     }
     const lastTime = feed.polls.at(-1)?.time;
-    feed.polls.push({time, topics, sequence});
+    const poll = {time, topics, sequence};
+    if (this.googleText && source === 'google' && rows) {
+      for (const [index,row] of rows.entries()) {
+        if (!topics[index] || typeof row.context !== 'string' || !row.context) continue;
+        // Multiple places and consecutive polls often carry the same headlines.
+        const value = row.context.slice(0, 1200);
+        if (!this.googleText.has(value)) this.googleText.set(value, value);
+        (poll.googleRelated ??= [])[index] = this.googleText.get(value);
+      }
+    }
+    feed.polls.push(poll);
     if (lastTime && time < lastTime) {
       feed.polls.sort((a,b) => a.time.localeCompare(b.time) || a.sequence - b.sequence);
     }

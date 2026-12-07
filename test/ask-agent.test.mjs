@@ -22,16 +22,17 @@ test('reports actionable provider failures without including raw upstream text',
       && !error.message.includes('private provider text'));
   }
 });
-function setup({ outputs, mode='live', lookupResult, signal }) {
+function setup({ outputs, mode='live', lookupResult, signal, question='Where did it show up?', context={} }) {
   const calls = [], reads = [];
   const request = runAskAgent({
-    question:'Where did it show up?', context:{mode,topicId:'moon',asOf},
+    question, context:{mode,topicId:'moon',asOf,...context},
     history:[{role:'user',content:'Where did moon mission appear?'},{role:'assistant',content:'The later observation is private.'}],
     apiKey:'unit-test-key', signal,
     lookup: async (query,opts) => {
       assert.ok(opts.signal instanceof AbortSignal);
       reads.push(query);
-      return lookupResult || {kind:query.kind,rows:[{title:'Moon mission'}],sources:[evidence]};
+      return typeof lookupResult === 'function' ? lookupResult(query) :
+        lookupResult || {kind:query.kind,rows:[{title:'Moon mission'}],sources:[evidence]};
     },
     fetchImpl:async (url, options) => {
       assert.equal(url,'https://api.openai.com/v1/responses');
@@ -116,5 +117,53 @@ test('a search snippet alone cannot substantiate an external explanation', async
   ]]});
   const result = await request;
   assert.deepEqual(result.sources,[]);
-  assert.match(result.answer,/couldn’t verify the contents/);
+  assert.match(result.answer,/couldn’t verify/);
+});
+
+test('a mixed web answer keeps separately cited facts and removes the unsupported explanation', async () => {
+  const good = 'https://example.net/event?story=10', bad='https://example.net/event?story=11';
+  const read = '[Official report](' + good + '#story)', unread = '[Another report](' + bad + ')';
+  const reply = 'Google recorded the topic. [R1] The event went ahead. ' + read + ' A secret meeting caused the searches. ' + unread;
+  const annotations = [[read,good+'#story'],[unread,bad]].map(([span,url])=>({
+    type:'url_citation', title:url, url, start_index:reply.indexOf(span),end_index:reply.indexOf(span)+span.length
+  }));
+  const {request} = setup({outputs:[plan(),[
+    {type:'web_search_call',status:'completed',action:{type:'open_page',url:good+'&utm_source=openai'}},
+    message(reply,annotations)
+  ]]});
+  const r = await request;
+  assert.match(r.answer,/Google recorded the topic\. \[1\]/);
+  assert.match(r.answer,/The event went ahead\. \[2\]/);
+  assert.doesNotMatch(r.answer,/meeting|Another report/);
+  assert.match(r.answer,/left out a claim/);
+  assert.deepEqual(r.sources.map(s=>s.url),[undefined,good+'#story']);
+});
+
+test('one question from a live topic always includes that feed and can recover its rank from saved evidence', async () => {
+  const q = {kind:'topic_history', topic:'hurleman', source:'google',place:'CA'};
+  const row = {topicId:q.topic,title:'Max Hurleman',place:'Canada',source:'google',placeId:'CA',firstRank:1,firstSeenAt:asOf,
+    googleRelatedAt:asOf,googleRelatedText:'Older report about special teams\nSecond item'};
+  const src = {topicId:q.topic,title:'Max Hurleman · Canada Google',placeId:'CA',source:'google',time:asOf};
+  const {request,reads} = setup({question:'Why is this trending?',context:{topicId:q.topic,placeId:'CA',source:'google'},
+    lookupResult:query => query.kind === q.kind ? {kind:q.kind,rows:[row],sources:[src]} : {kind:query.kind,rows:[],sources:[]},
+    outputs:[plan([{kind:'headlines',topic:'Max Hurleman'}]),[message('A search result suggests a secret meeting.',[
+      {type:'url_citation',url:'https://elsewhere.example',title:'Unopened article'}
+    ])]]});
+  const r = await request;
+  assert.deepEqual(reads[0],q);
+  assert.equal(r.sources.length,2);
+  assert.deepEqual(r.sources[0],src);
+  assert.equal(r.sources[1].time,asOf);
+  assert.match(r.answer,/Max Hurleman.*first seen.*Canada Google.*ranked #1.*\[1\]/);
+  assert.match(r.answer,/couldn’t verify/);
+  assert.match(r.answer,/Google included “Older report about special teams” as related coverage/);
+  assert.doesNotMatch(r.answer,/meeting|Second item/);
+});
+
+test('an observation cited alongside an unread page cannot validate a mixed claim', async () => {
+  const span='[Page](https://example.net/unread)';
+  const reply='His retirement caused the surge. [R1] '+span;
+  const {request} = setup({outputs:[plan(),[message(reply,[{type:'url_citation',title:'Unverified',
+    url:'https://example.net/unread',start_index:reply.indexOf(span),end_index:reply.length}])]]});
+  assert.doesNotMatch((await request).answer,/retirement/);
 });
