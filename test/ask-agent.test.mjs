@@ -146,9 +146,9 @@ test('one question from a live topic always includes that feed and can recover i
   const src = {topicId:q.topic,title:'Max Hurleman · Canada Google',placeId:'CA',source:'google',time:asOf};
   const {request,reads} = setup({question:'Why is this trending?',context:{topicId:q.topic,placeId:'CA',source:'google'},
     lookupResult:query => query.kind === q.kind ? {kind:q.kind,rows:[row],sources:[src]} : {kind:query.kind,rows:[],sources:[]},
-    outputs:[plan([{kind:'headlines',topic:'Max Hurleman'}]),[message('A search result suggests a secret meeting.',[
+    outputs:[[message('A search result suggests a secret meeting.',[
       {type:'url_citation',url:'https://elsewhere.example',title:'Unopened article'}
-    ])]]});
+    ])], [message('No verified report.')]]});
   const r = await request;
   assert.deepEqual(reads[0],q);
   assert.equal(r.sources.length,2);
@@ -166,4 +166,65 @@ test('an observation cited alongside an unread page cannot validate a mixed clai
   const {request} = setup({outputs:[plan(),[message(reply,[{type:'url_citation',title:'Unverified',
     url:'https://example.net/unread',start_index:reply.indexOf(span),end_index:reply.length}])]]});
   assert.doesNotMatch((await request).answer,/retirement/);
+});
+
+test('the Why button reuses consulted URLs for an explicit page read within the existing allowance', async () => {
+  const url = 'https://publisher.example/local/event';
+  const text = 'The event was announced that evening.';
+  const observation = 'First seen in Florida. [R1] ';
+  const citation = {type:'url_citation',url,title:'Local report',start_index:0,end_index:text.length};
+  const search = {type:'web_search_call',action:{type:'search',sources:[{type:'url',url}]}};
+  const row = {source:'google',place:'Florida',title:'Moon mission',firstSeenAt:asOf,firstRank:1};
+  const {request,calls} = setup({question:'Why is this trending?',lookupResult:query=>query.kind==='topic_history'
+    ? {kind:query.kind,rows:[row],sources:[evidence]} : {kind:query.kind,rows:[],sources:[]},
+    outputs:[[search,message(text,[citation])],[{type:'web_search_call',action:{type:'open_page',url}},
+      message(observation+text,[{...citation,start_index:observation.length,end_index:observation.length+text.length}])]]});
+  const answer = await request;
+  assert.equal(calls.length,2);
+  assert.equal(calls[0].tools[0].type,'web_search');
+  assert.deepEqual(calls[0].include,['web_search_call.action.sources']);
+  assert.equal(calls[1].tool_choice,'required');
+  assert.ok(1+calls[1].max_tool_calls <= ASK_LIMITS.webActions);
+  assert.ok(calls[1].input.at(-1).content.includes(url));
+  assert.ok(answer.sources.some(source=>source.url===url));
+});
+
+test('an incomplete topic explanation always has a complete feed observation, even around p.m. EST', async () => {
+  const date = '2026-12-07T03:30:00.000Z';
+  const row = {title:'Max Hurleman',topicId:'hurleman',source:'google',place:'Canada',placeId:'CA',firstSeenAt:date,firstRank:1};
+  const src = {title:'Max Hurleman · Google · Canada',topicId:'hurleman',source:'google',placeId:'CA',time:date};
+  const quote = '[article](https://example.net/unread)';
+  const answer = 'Max Hurleman was first seen at 10:30 p.m. EST on December 6, ranked #1; the latest snapshot still lists him. [R1] ' +
+    'A trade caused the searches. ' + quote;
+  const {request} = setup({question:'Why is this trending?',context:{source:'google',placeId:'CA',topicId:'hurleman'},
+    lookupResult:q => q.kind==='topic_history' ? {kind:q.kind,rows:[row],sources:[src]} : {kind:q.kind,rows:[],sources:[]},
+    outputs:[plan(),[message(answer,[{type:'url_citation',url:'https://example.net/unread',
+      start_index:answer.indexOf(quote),end_index:answer.length}])]]});
+  const result = await request;
+  assert.match(result.answer,/^“Max Hurleman” was first seen in the Canada Google feed at .*10:30.*ET, ranked #1\. \[1\]/);
+  assert.doesNotMatch(result.answer,/EST on|trade caused|latest snapshot/);
+  assert.deepEqual(result.sources,[src]);
+});
+
+test('a link that could not be opened is labelled as a search result, with no claim about its contents', async () => {
+  const url = 'https://example.org/local-news';
+  const row = {title:'Moon mission',place:'Florida',source:'google',firstRank:1,firstSeenAt:asOf};
+  const web = {type:'web_search_call',action:{type:'search',sources:[{url,title:'Launch coverage'}]}};
+  const turn = [web,message('A surprise landing caused a surge.',[{type:'url_citation',url,title:'Launch coverage'}])];
+  const {request} = setup({question:'Why is this trending?',outputs:[turn,turn],lookupResult:q=>q.kind==='headlines'
+    ? {kind:q.kind,rows:[],sources:[]} : {kind:q.kind,rows:[row],sources:[evidence]}});
+  const answer = await request;
+  assert.doesNotMatch(answer.answer,/surprise landing/);
+  assert.match(answer.answer,/search result you can check/i);
+  assert.equal(answer.sources.at(-1).url,url);
+  assert.match(answer.sources.at(-1).title,/Search result/);
+});
+
+test('verified lines stay intact when a local time contains abbreviations', async () => {
+  const quote = '[article](https://example.net/unread)';
+  const original = 'The Florida Google feed listed Moon mission at 7:30 p.m. EST on December 6.';
+  const reply = original + ' [R1]\nA trade happened. ' + quote;
+  const {request} = setup({outputs:[plan(),[message(reply,[{type:'url_citation',url:'https://example.net/unread',
+    start_index:reply.indexOf(quote),end_index:reply.length}])]]});
+  assert.ok((await request).answer.startsWith(original+' [1]'));
 });

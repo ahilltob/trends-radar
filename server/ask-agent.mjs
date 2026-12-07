@@ -162,29 +162,22 @@ function pageId(value) {
 }
 
 const citeToken = /\{cite-\d+\}/g;
-const sentenceBreaks = new Intl.Segmenter('en', {granularity:'sentence'});
 const eastern = new Intl.DateTimeFormat('en-CA', {timeZone:'America/Toronto', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'});
 
-function supportedSentences(paragraph, pending) {
+function supportedClaims(paragraph, pending, replaced) {
+  // Prefer the model's explicit lines. Within a line the only safe boundary
+  // is a completed claim *and its citation group*. Periods in dates, names
+  // or times such as "10:30 p.m. EST" are never sufficient to split a claim.
+  const bounded = paragraph
+    .replace(/([.!?][ \t]*(?:\{cite-\d+\}[ \t]*)+)(?=[\p{L}\p{N}"“])/gu, '$1\n')
+    .replace(/(\{cite-\d+\}[.!?])[ \t]+(?=[\p{L}\p{N}"“])/gu,'$1\n');
   const kept = [];
-  // Braces before the next capital can hide a sentence boundary from ICU.
-  const lines = paragraph.replace(/([.!?][ \t]*(?:\{cite-\d+\}[ \t]*)+)(?=[\p{L}\p{N}"“])/gu, '$1\n');
-  for (const line of lines.split(/\r?\n/)) {
-    const sentences = [];
-    for (const {segment} of sentenceBreaks.segment(line)) {
-      // With "Statement. [1] Next sentence.", the segmenter attaches [1] to
-      // the next sentence. Move that citation back to the claim it follows.
-      const leading = sentences.length && segment.match(/^\s*(?:\{cite-\d+\}\s*)+/);
-      if (leading) sentences[sentences.length-1] += leading[0];
-      const rest = leading ? segment.slice(leading[0].length) : segment;
-      if (rest.trim()) sentences.push(rest);
-    }
-    for (const sentence of sentences) {
-      const tokens = sentence.match(citeToken) || [];
-      if (tokens.length && tokens.every(token => pending.get(token))) kept.push(sentence.trim());
-    }
+  for (const line of bounded.split(/\r?\n/)) {
+    const tokens = line.match(citeToken) || [];
+    if (tokens.length && tokens.every(t => pending.get(t)) &&
+        tokens.some(t => !replaced.has(JSON.stringify(pending.get(t))))) kept.push(line.trim());
   }
-  return kept.join(' ');
+  return kept.join('\n\n');
 }
 
 function savedObservations(results, marker, cited) {
@@ -269,7 +262,9 @@ function renderAnswer(output, savedSources, replay, results) {
       paragraphs.push(segment);
     }
   }
-  let body = (omitted ? paragraphs.map(p => supportedSentences(p,pending)) : paragraphs).filter(Boolean).join('\n\n');
+  const replaced = new Set();
+  const feedFacts = omitted ? savedObservations(results.filter(r => r.kind === 'topic_history'), marker, replaced) : [];
+  let body = [...feedFacts, ...(omitted ? paragraphs.map(p => supportedClaims(p,pending,replaced)) : paragraphs)].filter(Boolean).join('\n\n');
   const cited = new Set((body.match(citeToken) || []).map(t => JSON.stringify(pending.get(t))));
   const hasFeed = (body.match(citeToken) || []).some(t => pending.get(t)?.topicId);
   if (!cited.size || (omitted && !hasFeed)) {
@@ -306,6 +301,35 @@ function renderAnswer(output, savedSources, replay, results) {
   return { mode: 'ai', answer, sources };
 }
 
+function webLeads(output) {
+  // These are leads for the hosted reader to open. They do not count as evidence.
+  if (!output.some(item => item.type === 'web_search_call' && (!item.status || item.status === 'completed'))) return [];
+  const leads = new Map();
+  function add(raw) {
+    const url = safeLink(raw?.url);
+    if (url && !leads.has(pageId(url))) leads.set(pageId(url), {url, title:text(raw.title, 240)});
+  }
+  for (const item of output) {
+    if (item.type === 'message') {
+      for (const part of item.content || []) for (const annotation of part.annotations || []) {
+        if (annotation.type === 'url_citation') add(annotation);
+      }
+    }
+  }
+  for (const item of output) {
+    if (item.type === 'web_search_call') for (const source of item.action?.sources || []) add(source);
+  }
+  return [...leads.values()].slice(0,8);
+}
+
+function withSearchLead(answer, leads) {
+  const lead = leads.find(item => item.title && item.title !== item.url);
+  if (!lead) return answer;
+  const number = answer.sources.length + 1;
+  return {...answer, answer:answer.answer + '\n\nOne search result you can check is “' + lead.title + '” [' + number + '].',
+    sources:[...answer.sources,{title:'Search result: ' + lead.title,url:lead.url}]};
+}
+
 export async function runAskAgent({ question, context, history = [], lookup, apiKey, fetchImpl = fetch, signal }) {
   if (!apiKey || typeof lookup !== 'function' || !['live','replay'].includes(context?.mode)) throw new Error('Live AI research is unavailable.');
   const deadline = AbortSignal.timeout(ASK_LIMITS.timeoutMs);
@@ -315,18 +339,21 @@ export async function runAskAgent({ question, context, history = [], lookup, api
   const previous = history.slice(-6).filter(turn => turn && (turn.role === 'user' || (!replay && turn.role === 'assistant')))
     .map(turn => ({ role: turn.role, content: text(turn.content, 1000) }));
   const input = [{ role: 'user', content: JSON.stringify({ question: text(question, 1500), map: selected, previous }) }];
-  const plan = await askOpenAI(fetchImpl, apiKey, {
-    instructions: planning, input, tools: [savedTool], tool_choice: { type: 'function', name: savedTool.name },
-    parallel_tool_calls: false
-  }, stop, 'planning');
-  let { queries } = readQueries(plan);
-  if (selected.topicId && /^why is (?:this|it) trending\??$/i.test(question.trim())) {
-    // The topic button identifies its own topic, scope and clock. Keep that
-    // lookup even when the model plans only a headline or a broader history.
+  const selectedWhy = Boolean(selected.topicId && /^why is (?:this|it) trending\??$/i.test(question.trim()));
+  let queries;
+  if (selectedWhy) {
+    // The map already identifies what the user clicked. Spend the model calls
+    // researching that topic instead of asking the model to pick those lookups.
     const place = selected.placeId || (['CA','US'].includes(selected.country) ? selected.country : undefined);
     const scoped = {kind:'topic_history',topic:selected.topicId,source:selected.source || 'both',
       ...(place && {place}), ...(!selected.placeId && place && {includeNearby:true})};
-    queries = [scoped, ...queries.filter(q => q.kind !== 'topic_history')].slice(0, ASK_LIMITS.lookups);
+    queries = [scoped, {...scoped,kind:'headlines'}];
+  } else {
+    const plan = await askOpenAI(fetchImpl, apiKey, {
+      instructions:planning,input,tools:[savedTool],tool_choice:{type:'function',name:savedTool.name},
+      parallel_tool_calls:false
+    }, stop, 'planning');
+    queries = readQueries(plan).queries;
   }
   const results = [];
   for (const query of queries) {
@@ -347,12 +374,36 @@ export async function runAskAgent({ question, context, history = [], lookup, api
   const webInstructions = replay
     ? 'This is Replay. Answer solely from supplied records as of the selected time. Exclude later knowledge and web material.'
     : 'Start with saved records. For a missing explanation, search the exact topic and the local date when the feed first listed it. Use Google related headlines as search leads. An older article bundled with a new poll does not establish a recent event. Open the most relevant original report before spending actions on more searches. Check the date of the event as well as the article date. The map location is the audience, not necessarily the location of the event. Cite a web page only if you opened it and read evidence about this exact subject. If coverage falls short, still give the saved feed observation and explain what you could not establish. A simple map question usually needs no web search.';
-  const final = await askOpenAI(fetchImpl, apiKey, {
+  const research = selectedWhy && !replay;
+  const answerRequest = {
     instructions: answering + '\n' + webInstructions,
     // The separate answer request needs only the question and the retrieved
     // evidence. It does not refer to earlier, unsaved provider items.
     input: [...input, { role:'user', content:JSON.stringify({savedRadarEvidence:evidence.packed}) }],
-    ...(replay ? {} : { tools: [{ type: 'web_search', search_context_size: 'low' }], max_tool_calls: ASK_LIMITS.webActions })
-  }, stop, 'answer');
-  return renderAnswer(final, evidence.sources, replay, results);
+    ...(replay ? {} : { tools:[{type:'web_search',search_context_size:'low'}],
+      max_tool_calls:research ? 2 : ASK_LIMITS.webActions }),
+    ...(research ? {include:['web_search_call.action.sources']} : {})
+  };
+  const initial = await askOpenAI(fetchImpl, apiKey, answerRequest, stop, 'answer');
+  const answer = renderAnswer(initial, evidence.sources, replay, results);
+  if (!research || answer.sources.some(s => s.url)) return answer;
+
+  const used = initial.filter(item => item.type === 'web_search_call').length;
+  const remaining = ASK_LIMITS.webActions - used;
+  if (remaining <= 0 || stop.aborted) return answer;
+  const leads = webLeads(initial);
+  const retry = {
+    ...answerRequest,
+    instructions:answerRequest.instructions + '\nThe first pass did not yield a readable cited report. Open the most promising dated source from the supplied URLs now. If those sources are unavailable or out of date, look for a different original source about an event around the recorded time. Read it, then cite that same URL. Give the concrete reported event and keep its connection to searches tentative. A headline or snippet alone cannot establish the event.',
+    input:[...answerRequest.input,{role:'user',content:JSON.stringify({leadsToCheck:leads})}],
+    tool_choice:'required', max_tool_calls:remaining
+  };
+  try {
+    const checked = await askOpenAI(fetchImpl, apiKey, retry, stop, 'source check');
+    // The new request only received lead URLs, so it must supply its own reading evidence.
+    const revised = renderAnswer(checked, evidence.sources, false, results);
+    return revised.sources.some(s => s.url) ? revised : withSearchLead(answer,[...webLeads(checked),...leads]);
+  } catch {
+    return withSearchLead(answer,leads);
+  }
 }
