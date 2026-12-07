@@ -1,7 +1,9 @@
 import { createAskRecords } from './ask-records.mjs';
-import { ASK_MODEL, AskServiceError, runAskAgent } from './ask-agent.mjs';
+import { ASK_MODEL, AskServiceError, runAskAgent, withFeedObservation, isTopicDetail } from './ask-agent.mjs';
+import { findAskEpisode, readAskCache, writeAskCache } from './ask-cache.mjs';
 import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget.mjs';
 import { createAskUsage } from './ask-usage.mjs';
+import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
 
 const maxBytes = 24 * 1024;
@@ -36,25 +38,31 @@ function textField(value, max, required = false) {
   return value.trim();
 }
 
-async function parseBody(request) {
-  if (Number(request.headers?.['content-length']) > maxBytes) throw bad('Question is too large.', 413);
+async function parseBody(request, readerToken) {
+  const wireLimit = maxBytes + maxResearchTokenChars;
+  if (Number(request.headers?.['content-length']) > wireLimit) throw bad('Question is too large.', 413);
   let body = request.body;
   if (body === undefined && typeof request[Symbol.asyncIterator] === 'function') {
     const chunks = [];
     let bytes = 0;
     for await (const chunk of request) {
       bytes += Buffer.byteLength(chunk);
-      if (bytes > maxBytes) throw bad('Question is too large.', 413);
+      if (bytes > wireLimit) throw bad('Question is too large.', 413);
       chunks.push(Buffer.from(chunk));
     }
     body = Buffer.concat(chunks).toString('utf8');
   }
   if (Buffer.isBuffer(body)) body = body.toString('utf8');
+  let bodyBytes;
   if (typeof body === 'string') {
-    if (Buffer.byteLength(body) > maxBytes) throw bad('Question is too large.', 413);
+    bodyBytes = Buffer.byteLength(body);
+    if (bodyBytes > wireLimit) throw bad('Question is too large.', 413);
     try { body = JSON.parse(body); } catch { throw bad('Send the question as JSON.'); }
   }
   if (!body || typeof body !== 'object' || Array.isArray(body)) throw bad('Missing question.');
+  const token = typeof body.researchToken === 'string' && body.researchToken.length <= maxResearchTokenChars
+    ? body.researchToken : '';
+  if ((bodyBytes ?? Buffer.byteLength(JSON.stringify(body))) - token.length > maxBytes) throw bad('Question is too large.', 413);
   const question = textField(body.question, 1000, true);
   const map = body.context ?? {};
   if (!['live', 'replay'].includes(map.mode) || !['google', 'x', 'both'].includes(map.source)) throw bad('Unknown map selection.');
@@ -67,7 +75,8 @@ async function parseBody(request) {
   for (const field of ['topicId', 'topicTitle', 'placeId', 'placeName', 'country']) context[field] = textField(map[field], 512);
   const history = body.history ?? [];
   if (!Array.isArray(history) || history.length > 8) throw bad('Conversation is too long.');
-  return {question, context, savedOnly:body.savedOnly === true, history:history.map(turn => {
+  const priorResearch = readResearchToken(token,context,readerToken);
+  return {question, context, ...(priorResearch && {priorResearch}), savedOnly:body.savedOnly === true, history:history.map(turn => {
     if (!turn || !['user','assistant'].includes(turn.role)) throw bad('Invalid follow-up.');
     return {role:turn.role, content:textField(turn.content, 2400, true)};
   })};
@@ -90,12 +99,21 @@ export async function sendAsk(request, response, {
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers?.['content-type'] || '')) return reply(415, {error:'Send the question as JSON.'});
   if (request.headers?.['sec-fetch-site'] === 'cross-site') return reply(403, {error:'Open Ask from the Trends Radar map.'});
   let input;
-  try { input = await parseBody(request); }
+  try { input = await parseBody(request, env.RADAR_READ_TOKEN); }
   catch (error) { return reply(error.status || 400, {error:error.message}); }
   try {
     if (store.externalScheduler) await store.refresh();
     const records = createAskRecords({store, readNews, googleLocations});
     const lookup = args => records(args, input.context);
+    const episode = !input.savedOnly && typeof store.request === 'function' && env.RADAR_READ_TOKEN
+      ? await findAskEpisode({...input,lookup}) : null;
+    const cache = {episode,env,request:store.request};
+    const useCached = entry => withFeedObservation(entry.explanation,
+      [{kind:'topic_history',rows:[episode.row],sources:[episode.source]}],entry.researchContext);
+    if (episode) {
+      const cached = await readAskCache(cache);
+      if (cached) return reply(200,finalizeResearchAnswer(useCached(cached),input.context,env.RADAR_READ_TOKEN));
+    }
     const budget = input.savedOnly ? {reserved:false,reason:'savedOnly'} : await reserve({env, request:store.request});
     let notice = {
       savedOnly:'This answer uses saved Trends Radar records.',
@@ -109,7 +127,7 @@ export async function sendAsk(request, response, {
       const usage = createAskUsage();
       let answer;
       try {
-        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage});
+        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';
@@ -117,7 +135,19 @@ export async function sendAsk(request, response, {
       } finally {
         await settle({env, request:store.request, attempt:budget.attempt, usage:usage.result()});
       }
-      if (answer) return reply(200, answer);
+      if (answer) {
+        if (episode) {
+          const winner = answer.researchStatus === 'explained' && answer.cacheClaims
+            ? await writeAskCache({...cache,claims:answer.cacheClaims,researchContext:answer.researchContext})
+            : await readAskCache(cache);
+          if (winner) answer = useCached(winner);
+        }
+        return reply(200,finalizeResearchAnswer(answer,input.context,env.RADAR_READ_TOKEN));
+      }
+    }
+    if (!input.savedOnly && isTopicDetail(input.question,input.context,input.priorResearch)) {
+      return reply(200,{mode:'saved',partial:true,sources:[],answer:'The saved feed records do not answer that question.',
+        notice:notice?.replace(' This answer uses saved records.','')});
     }
     const result = await answerFromRecords({...input, lookup, topics:store.topics,
       liveResearchBlocked:input.context.mode === 'live' && budget.reason === 'limit'});

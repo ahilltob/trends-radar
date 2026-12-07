@@ -18,6 +18,8 @@ Google regions fill their province, territory, state, or district. Circles mark 
 
 Open **Ask Trends Radar** and type a question, or click **Why?** beside a topic in Live. Try “What's trending in Canada?” or “Where did this topic appear first?” You can ask follow-ups and open the numbered sources to inspect a headline or see a feed on the map.
 
+After a live explanation, you can ask what a campaign wants or who was involved. Ask uses the publisher passages from that conversation and searches again if they do not answer your question. A verified explanation for the same ongoing trend in the same feed can be reused for 30 minutes without another paid search.
+
 For the offline walkthrough, open the moon-mission replay in **Overlay**. Pause at **8:45 a.m. ET** and ask “Where has it shown up?” Florida Google appears. At **9:05 a.m. ET**, ask again. Miami X appears too. All answers in the offline walkthrough use the fictional sample.
 
 On the hosted site, **Collected feeds** can answer simple lookups directly from saved records. To enable open-ended questions and web research, apply the project's Ask budget migration to Supabase. In the Vercel project's **Settings → Environment Variables**, set the following for Production and redeploy.

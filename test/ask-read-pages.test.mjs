@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { readAskPages } from '../server/ask-read-pages.mjs';
+import { readAskPages, readPublisherContext } from '../server/ask-read-pages.mjs';
 
 const url = 'https://www.cbc.ca/news/sample';
 const body = 'The city will open its new library on Saturday. The mayor and the chief librarian confirmed the opening date during a public meeting on Monday.';
@@ -161,4 +161,51 @@ test('honors the enclosing request cancellation and isolates an unavailable publ
   }});
   assert.equal(found.length, 1);
   assert.equal(found[0].url, 'https://www.nasa.gov/article');
+});
+
+test('opens a campaign purpose page and the latest relevant article linked by the publisher’s news index', async () => {
+  const site = 'https://news.civic2030.ca', old = site+'/reports/october-march';
+  const html = article + '<aside><a href="/events/teaser">Civic2030 off-topic teaser in navigation</a></aside>' +
+    '<footer><a href="/News?utm_source=notice">Back to news</a><a href="/support-us">Support us</a>' +
+    '<a href="//other.ca/news">Outside newsroom</a></footer>';
+  const calls = [];
+  const pages = {
+    [old]:html, [site+'/News']:'<main><a href="/reports/other">Other community reporting today</a>' +
+      '<a href="/reports/meeting">Civic2030 delegation asks for a meeting</a>' +
+      '<a href="/reports/march">Civic2030 march held earlier this year</a></main>',
+    [site+'/support-us']:article.replaceAll('library','advocacy campaign'),
+    [site+'/reports/meeting']:article.replaceAll('library','town council meeting')
+  };
+  const opts = {topic:'#ExtendCivic2030',fetchImpl:async href=>{
+    calls.push(href);
+    assert.ok(pages[href],href);
+    return page(pages[href]);
+  }};
+  const earlier = await readAskPages([{url:old}],opts);
+  const extra = await readPublisherContext(earlier,opts);
+  assert.deepEqual(extra.map(p=>p.url),[site+'/reports/meeting',site+'/support-us']);
+  assert.deepEqual(calls,[old,site+'/News',site+'/support-us',site+'/reports/meeting']);
+  assert.ok(extra.every(p=>p.excerpt.length >= 120));
+});
+
+test('caps publisher traversal including redirects and declines off-site or user-generated links',async()=>{
+  const root = 'https://civic.ca', olds = root+'/announcements/week1';
+  const links = ['//evilcivic.ca/article','//civic.ca.example.net/news','/forum/civic-hall-announcement',
+    '/search?q=subject','/account/logout','/news','/about-us','/story/missing','/story/old'];
+  const html = article + links.map(href=>'<a href="'+href+'">Civic hall announcement</a>').join('');
+  const seen = [];
+  const opts = {topic:'Civic hall',fetchImpl:async href=>{
+    seen.push(href);
+    if (href===olds) return page(html);
+    if (href.endsWith('/news')) return Response.redirect(root+'/updates');
+    if (href.endsWith('/about-us')) return Response.redirect('https://unrelated.ca/support-us');
+    if (href.endsWith('/updates')) return page('<a href="/reports/latest">Civic hall meets today</a>');
+    return new Response(null,{status:404});
+  }};
+  const current = await readAskPages([{url:olds}],opts);
+  seen.length = 0;
+  assert.deepEqual(await readPublisherContext(current,opts),[]);
+  assert.equal(seen.length,4);
+  assert.ok(seen.every(url=>url.startsWith(root+'/')));
+  assert.ok(seen.includes(root+'/reports/latest'));
 });

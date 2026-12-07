@@ -78,7 +78,7 @@ export function mountAsk({onReplay}) {
   const get = id => document.getElementById(id);
   const panel = get('ask-panel'), input = get('ask-input'), turns = get('ask-turns');
   const start = get('ask-start'), progress = get('ask-progress'), send = get('ask-send');
-  let scope, sample, key, history = [], lastQuestion, request;
+  let scope, sample, key, history = [], lastQuestion, request, researchToken;
 
   function idle() {
     send.disabled = false;
@@ -93,6 +93,7 @@ export function mountAsk({onReplay}) {
     if (panel.open) panel.close();
     idle();
     key = undefined;
+    researchToken = undefined;
     history = [];
     turns.replaceChildren();
   }
@@ -108,7 +109,7 @@ export function mountAsk({onReplay}) {
     const controller = new AbortController();
     const pending = {controller, question, timeout:setTimeout(() => controller.abort(), 75_000)};
     request = pending;
-    const payload = {question, context:scope, history:history.slice(-6)};
+    const payload = {question, context:scope, history:history.slice(-6), ...(researchToken && {researchToken})};
     try {
       let result;
       if (sample) result = answerSampleAsk(payload);
@@ -120,6 +121,7 @@ export function mountAsk({onReplay}) {
       }
       if (request !== pending) return;
       if (typeof result.answer !== 'string' || !result.answer.trim()) throw new Error('The answer was empty. Try again.');
+      researchToken = result.researchToken;
       history.push({role:'user',content:question}, {role:'assistant',content:result.answer.slice(0,1400)});
       history = history.slice(-6);
       lastQuestion = question;
@@ -151,6 +153,7 @@ export function mountAsk({onReplay}) {
       idle();
       turns.replaceChildren();
       history = [];
+      researchToken = undefined;
       lastQuestion = undefined;
       input.value = '';
       input.placeholder = 'Ask about a trend, place, or time…';

@@ -69,3 +69,4 @@ rollback;
 \ir match-directions.sql
 \ir ask-budget.sql
 \ir ask-evidence.sql
+\ir ask-verified-cache.sql

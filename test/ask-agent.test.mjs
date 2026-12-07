@@ -22,12 +22,12 @@ test('reports actionable provider failures without including raw upstream text',
       && !error.message.includes('private provider text'));
   }
 });
-function setup({ outputs, mode='live', lookupResult, signal, question='Where did it show up?', context={}, readPages=async()=>[] }) {
+function setup({ outputs, mode='live', lookupResult, signal, question='Where did it show up?', context={}, priorResearch, readPages=async()=>[] }) {
   const calls = [], reads = [];
   const request = runAskAgent({
     question, context:{mode,topicId:'moon',asOf,...context},
     history:[{role:'user',content:'Where did moon mission appear?'},{role:'assistant',content:'The later observation is private.'}],
-    apiKey:'unit-test-key', signal, readPages,
+    apiKey:'unit-test-key', signal, readPages, priorResearch,
     lookup: async (query,opts) => {
       assert.ok(opts.signal instanceof AbortSignal);
       reads.push(query);
@@ -303,4 +303,36 @@ test('a background page prompts a new date-specific search whose reporting is av
   assert.equal(JSON.parse(calls[2].input[0].content).pages.length,2);
   assert.match(result.answer,/^The upcoming council vote/);
   assert.equal(result.sources[0].url,update.url);
+});
+
+test('an October schedule cannot answer the campaign-purpose follow-up; the new search uses the actual question', async () => {
+  const question = 'What is the campaign about';
+  const topic = '#ExtendTS2023';
+  const schedule = {title:'October announcement',url:'https://example.org/oct',publishedAt:'2026-10-19',
+    excerpt:'The organizer asked supporters to post from eight to ten for three nights in October.'};
+  const purpose = {title:'About our petition',url:'https://example.org/petition',publishedAt:null,
+    excerpt:'The petition asks Canada to extend open work permits for residents affected by the earthquakes.'};
+  const found = [{type:'web_search_call',action:{type:'search',sources:[{url:purpose.url,title:purpose.title}]}}];
+  const claim = {kind:'answer',statement:'The campaign wants Canada to extend work permits for earthquake-affected residents.',
+    support:[{sourceId:1,quote:purpose.excerpt}]};
+  const {request,calls,reads} = setup({question,context:{topicTitle:topic},priorResearch:{topic,articles:[schedule]},
+    readPages:async()=>[purpose],outputs:[[message('{"claims":[]}')],found,[message(JSON.stringify({claims:[claim]}))]]});
+  const answer = await request;
+  assert.equal(calls.length,3);
+  assert.equal(JSON.parse(calls[1].input[0].content).question,question);
+  assert.deepEqual(reads,[]);
+  assert.deepEqual(answer.sources,[{url:purpose.url,title:purpose.title}]);
+  assert.equal(answer.answer,claim.statement+' [1]');
+});
+
+test('a purpose question from an older client researches the selected topic without relying on a receipt', async () => {
+  const {request,calls,reads} = setup({question:'What is the campaign about?',context:{topicTitle:'#Campaign'},
+    outputs:[[message('No search hits')]]});
+  const answer = await request;
+  assert.equal(calls[0].tools[0].type,'web_search');
+  assert.equal(JSON.parse(calls[0].input[0].content).selectedTopic,'#Campaign');
+  assert.deepEqual(reads,[]);
+  assert.equal(answer.researchStatus,'inconclusive');
+  assert.doesNotMatch(answer.answer,/rank|first seen/i);
+  assert.deepEqual(answer.sources,[]);
 });

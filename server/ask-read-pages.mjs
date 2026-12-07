@@ -47,6 +47,50 @@ function publicationTime(value) {
 
 const restricted = /^(?:just a moment|access denied|verify (?:that )?you are human|checking your browser|robot check|sign in to continue|page not found|403 forbidden|404 not found)\b/i;
 const paywall = /\b(?:subscribe|sign in|register) to (?:keep reading|continue reading|read (?:the (?:full |rest of (?:this |the ))?|this )?article)\b/i;
+
+function publisherUrl(href, base) {
+  const resolved = publicPageUrl(href, base);
+  if (!resolved) return null;
+  const target = new URL(pageKey(resolved));
+  const host = value => new URL(value).hostname.replace(/^www\./, '');
+  // Only the same host or its www alias. Never guess registrable domains.
+  if (host(target) !== host(base) || [...target.searchParams.keys()].some(k => !/^(id|p)$/i.test(k))) return null;
+  return target.href;
+}
+
+function publisherLinks(html, url, topic) {
+  const clean = html.replace(/<!--[\s\S]*?(?:-->|$)|<(script|style|noscript|template|form|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,' ');
+  const terms = (topic || '').replace(/(\p{Ll})(\p{Lu})/gu,'$1 $2').toLowerCase().match(/[\p{L}\p{N}]{3,}/gu) || [];
+  const compactTopic = (topic || '').toLowerCase();
+  for (const label of new URL(url).hostname.split('.')) {
+    if (label.length >= 4 && compactTopic.includes(label)) terms.push(label);
+  }
+  const links = new Map();
+  // Editorial story links must have a meaningful headline and refer to the
+  // subject. In site navigation only keep explicit news and purpose pages.
+  const body = clean.replace(/<(nav|aside|header|footer)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi,' ');
+  for (const [region, navigation] of [[body,false],[clean,true]]) {
+    for (const [,tag,inner] of region.matchAll(/<a\b([^>]+)>([\s\S]*?)<\/a\s*>/gi)) {
+      const attrs = attributes(' ' + tag);
+      if (!attrs.href || /\b(?:ugc|sponsored)\b/i.test(attrs.rel)) continue;
+      const href = publisherUrl(plainFeedText(attrs.href), url);
+      if (!href || href === pageKey(url) || links.has(href)) continue;
+      const path = new URL(href).pathname.replace(/\/+$/,'').toLowerCase();
+      if (!path || /\/(?:users?|forums?|members?|comments?|tags?|accounts?|search|login|logout|share)(?:\/|$)/.test(path)) continue;
+      const title = plainFeedText(inner || attrs.title || '').slice(0,220);
+      let kind;
+      if (/\/(?:news|newsroom|updates|press-releases|announcements|nouvelles|actualit[eé]s|noticias|haberler)$/.test(path)) kind = 'index';
+      else if (/\/(?:support-us|our-(?:mission|goals|campaign|demands)|about(?:-us)?|what-we-do|our-work)$/.test(path)) kind = 'purpose';
+      else if (!navigation && title.length >= 12 && terms.some(term => (title.toLowerCase()+' '+path).includes(term))) kind = 'story';
+      if (kind) links.set(href,{url:href,title,kind});
+      if (links.size >= 40) break;
+    }
+  }
+  const all = [...links.values()];
+  // Preserve publisher ordering among related stories, particularly on the news index.
+  return ['index','purpose','story'].flatMap(kind => all.filter(link=>link.kind===kind).slice(0,kind==='story'?4:2));
+}
+
 function extractPage(html, url, topic) {
   const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
   const schema = articleSchema(markup);
@@ -105,10 +149,11 @@ function extractPage(html, url, topic) {
     excerpt = body.slice(0, 380).trim() + ' … ' + body.slice(start, start + 1216).trim();
   }
   if (displayedDate) excerpt = ('Byline: ' + displayedDate + '. ' + excerpt).slice(0, 1600);
-  return { url, title, publishedAt, excerpt:excerpt.trim() };
+  const relatedLinks = publisherLinks(markup,url,topic);
+  return { url, title, publishedAt, excerpt:excerpt.trim(), ...(relatedLinks.length && {relatedLinks}) };
 }
 
-async function readPage(start, fetchImpl, signal, topic) {
+async function readPage(start, fetchImpl, signal, topic, parse = extractPage) {
   let url = start;
   for (let redirects = 0; redirects <= 2 && !signal.aborted; redirects++) {
     const response = await fetchImpl(url, { redirect: 'manual', credentials: 'omit', signal, headers: { Accept: 'text/html' } });
@@ -131,7 +176,7 @@ async function readPage(start, fetchImpl, signal, topic) {
         size += chunk.byteLength;
         html += decoder.decode(chunk, { stream: true });
       }
-      return extractPage(html + decoder.decode(), url, topic);
+      return parse(html + decoder.decode(), url, topic);
     } finally {
       if (reader) {
         void reader.cancel().catch(() => {});
@@ -148,6 +193,45 @@ function pageKey(href) {
     if (/^(?:utm_|gclid$|fbclid$)/i.test(key)) url.searchParams.delete(key);
   }
   return url.href;
+}
+
+// Follow only links present on pages the reader actually obtained. The index
+// can identify a new story, but only that story's independently read text is evidence.
+export async function readPublisherContext(articles, {topic = '', signal, fetchImpl = fetchPublicPage} = {}) {
+  const deadline = AbortSignal.timeout(5000);
+  const stop = signal ? AbortSignal.any([deadline,signal]) : deadline;
+  const known = new Set(articles.map(article=>pageKey(article.url)));
+  const excerpts = new Set(articles.map(article=>article.excerpt));
+  const candidates = articles.flatMap(article=>(article.relatedLinks || []).filter(link=>
+    publisherUrl(link.url,article.url) && !known.has(pageKey(link.url))));
+  let remaining = 4;
+  async function read(link, parse) {
+    if (!link || !remaining || stop.aborted) return null;
+    known.add(pageKey(link.url));
+    const fetchHop = (url, options) => {
+      if (!remaining || !publisherUrl(url,link.url)) throw new Error('Publisher link unavailable');
+      remaining--;
+      return fetchImpl(url,options);
+    };
+    return readPage(link.url,fetchHop,AbortSignal.any([stop,AbortSignal.timeout(2400)]),topic,parse).catch(()=>null);
+  }
+  const [index, purpose] = await Promise.all([
+    read(candidates.find(link=>link.kind==='index'), publisherLinks),
+    read(candidates.find(link=>link.kind==='purpose'))
+  ]);
+  const stories = [...(index || []), ...candidates].filter(link=>link.kind==='story');
+  let update;
+  for (const story of stories) {
+    if (!remaining || stop.aborted) break;
+    if (known.has(pageKey(story.url))) continue;
+    update = await read(story);
+    if (update && !excerpts.has(update.excerpt)) break;
+  }
+  return [update,purpose].filter(page=>{
+    if (!page || excerpts.has(page.excerpt)) return false;
+    excerpts.add(page.excerpt);
+    return true;
+  });
 }
 
 // Leads come from the search provider. Open up to two in parallel, then try the
