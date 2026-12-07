@@ -96,5 +96,5 @@ export async function answerFromRecords({ question, history, context, lookup, to
     }
   }
   if (!lines.length) lines.push('I can look up ranked trends, when a topic first appeared, and saved headlines. Try “What’s trending in Canada?” or select a topic and ask “Where did it show up first?”');
-  return {mode:'saved', answer:lines.join('\n\n'), sources};
+  return {mode:'saved', ...(why && {partial:true}), answer:lines.join('\n\n'), sources};
 }

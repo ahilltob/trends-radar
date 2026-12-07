@@ -52,6 +52,12 @@ test('budget refusal and model errors both leave saved lookups available', async
   const underLimit = await ask(body, {reserve:async()=>({reserved:false,reason:'limit'}),run:()=>assert.fail()});
   assert.equal(underLimit.result.mode,'saved');
   assert.match(underLimit.result.notice,/allowance/);
+  assert.equal(underLimit.result.partial,undefined);
+  const why = await ask({...body,question:'Why is Moon mission trending?'}, {
+    reserve:async()=>({reserved:false,reason:'limit'}),run:()=>assert.fail()
+  });
+  assert.equal(why.result.partial,true);
+  assert.ok(why.result.sources.length);
   const failed = await ask(body, {reserve:async()=>({reserved:true}),run:async()=>{throw new Error('vendor');}});
   assert.equal(failed.result.mode,'saved');
   assert.match(failed.result.notice,/service/);
