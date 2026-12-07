@@ -86,7 +86,8 @@ export class AskServiceError extends Error {}
 function rejection(status, info, stage) {
   if (status === 401) return 'OpenAI rejected the API key. Check the production OPENAI_API_KEY.';
   if (status === 403) return 'OpenAI denied this project access. Check the API key permissions and model access.';
-  if (status === 404) return 'OpenAI could not find the configured model for this project. Check model access.';
+  if (status === 404 && info?.code === 'model_not_found') return 'OpenAI could not find the configured model for this project. Check model access.';
+  if (status === 404) return 'OpenAI could not find a resource during the ' + stage + ' step.';
   if (['insufficient_quota','billing_hard_limit_reached','billing_not_active'].includes(info?.code) ||
       info?.type === 'insufficient_quota' || status === 402) return 'The OpenAI API project has no available spending quota. Check its credit balance and billing limits.';
   if (status === 429) return 'OpenAI temporarily rate-limited this request. Try again later.';
@@ -226,9 +227,9 @@ export async function runAskAgent({ question, context, history = [], lookup, api
   const input = [{ role: 'user', content: JSON.stringify({ question: text(question, 1500), map: selected, previous }) }];
   const plan = await askOpenAI(fetchImpl, apiKey, {
     instructions: planning, input, tools: [savedTool], tool_choice: { type: 'function', name: savedTool.name },
-    parallel_tool_calls: false, include: ['reasoning.encrypted_content']
+    parallel_tool_calls: false
   }, stop, 'planning');
-  const { callId, queries } = readQueries(plan);
+  const { queries } = readQueries(plan);
   const results = [];
   for (const query of queries) {
     stop.throwIfAborted();
@@ -250,7 +251,9 @@ export async function runAskAgent({ question, context, history = [], lookup, api
     : 'Start with saved records. Use web search only for missing context. When investigating a cause, open the relevant page and read the dated report, check it fits the same time, topic and place, and search again if a gap remains. Prefer official notices and direct reporting. Reference opened sources next to claims. A simple map question usually needs no web search.';
   const final = await askOpenAI(fetchImpl, apiKey, {
     instructions: answering + '\n' + webInstructions,
-    input: [...input, ...plan, { type: 'function_call_output', call_id: callId, output: JSON.stringify(evidence.packed) }],
+    // The separate answer request needs only the question and the retrieved
+    // evidence. It does not refer to earlier, unsaved provider items.
+    input: [...input, { role:'user', content:JSON.stringify({savedRadarEvidence:evidence.packed}) }],
     ...(replay ? {} : { tools: [{ type: 'web_search', search_context_size: 'low' }], max_tool_calls: ASK_LIMITS.webActions })
   }, stop, 'answer');
   return renderAnswer(final, evidence.sources, replay);

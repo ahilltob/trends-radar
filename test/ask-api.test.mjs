@@ -9,6 +9,16 @@ for (const [locationId,source,hhmm] of [['US-FL','google','13:30'], ['x-miami','
   store.apply({type:'feed', locationId, source, time:time(hhmm), rows:[{title:'Moon mission'}]});
 }
 const context = {mode:'replay', asOf:time('13:45'), source:'both', country:'US', topicTitle:'Moon mission'};
+test('the model availability check never generates an answer or spends the allowance', async t => {
+  t.mock.method(globalThis,'fetch',async url => {
+    assert.equal(url,'https://api.openai.com/v1/models');
+    return Response.json({data:[{id:'gpt-5-mini'},{id:'account-private-model'}]});
+  });
+  const deps = {env:{ASK_AI_ENABLED:'true',AI_MONTHLY_BUDGET_USD:'1',OPENAI_API_KEY:'test'},
+    reserve:()=>assert.fail(),run:()=>assert.fail()};
+  const result = await ask(null, deps, {method:'GET',url:'/api/ask?check=model'});
+  assert.deepEqual(result.result,{state:'available',model:'gpt-5-mini',alternatives:[]});
+});
 async function ask(body, deps = {}, override = {}) {
   const response = {setHeader(){}, writeHead(status){this.status = status;}, end(value){this.result = JSON.parse(value);}};
   await sendAsk({method:'POST', headers:{'content-type':'application/json'}, body, ...override}, response,

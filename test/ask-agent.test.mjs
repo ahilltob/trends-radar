@@ -61,8 +61,8 @@ test('live plans saved reads before web research and renders scoped observations
   assert.deepEqual(reads,queries);
   assert.deepEqual(calls[0].tools.map(t=>t.type), ['function']);
   assert.deepEqual(calls[1].tools.map(t=>t.type), ['web_search']);
-  assert.deepEqual(calls[1].input.find(i=>i.type==='reasoning').encrypted_content,'opaque-planning-state');
-  assert.match(calls[1].input.find(i=>i.type==='function_call_output').output,/\[R1\]/);
+  assert.ok(calls[1].input.every(i => !i.id && !i.call_id));
+  assert.match(calls[1].input.at(-1).content,/\[R1\]/);
   assert.match(calls[0].input[0].content,/later observation/);
   assert.equal(calls.length,2);
   for (const call of calls) {

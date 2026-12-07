@@ -1,10 +1,33 @@
 import { createAskRecords } from './ask-records.mjs';
-import { AskServiceError, runAskAgent } from './ask-agent.mjs';
-import { reserveAskBudget } from './ask-budget.mjs';
+import { ASK_MODEL, AskServiceError, runAskAgent } from './ask-agent.mjs';
+import { askBudgetConfig, reserveAskBudget } from './ask-budget.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
 
 const maxBytes = 24 * 1024;
 const bad = (message, status = 400) => Object.assign(new Error(message), {status});
+let modelCheck;
+
+// Model discovery uses no generation and reserves none of the Ask allowance.
+// Report only public model names relevant to Ask, never the account's catalog.
+async function checkModel(env) {
+  if (!askBudgetConfig(env).enabled) return {state:'off',model:ASK_MODEL};
+  if (!modelCheck || modelCheck.expires < Date.now()) {
+    const result = (async () => {
+      try {
+        const r = await fetch('https://api.openai.com/v1/models', {redirect:'error',
+          headers:{Authorization:'Bearer ' + env.OPENAI_API_KEY.trim()},signal:AbortSignal.timeout(8000)});
+        if (!r.ok) return {state:'unverified',httpStatus:r.status,model:ASK_MODEL};
+        const list = (await r.json()).data;
+        if (!Array.isArray(list)) return {state:'unverified',model:ASK_MODEL};
+        const available = new Set(list.map(entry => entry.id));
+        return {state:available.has(ASK_MODEL) ? 'available' : 'unlisted',model:ASK_MODEL,
+          alternatives:['gpt-5.4-nano','gpt-6-luna'].filter(id => available.has(id))};
+      } catch { return {state:'unverified',model:ASK_MODEL}; }
+    })();
+    modelCheck = {result,expires:Date.now() + 300_000};
+  }
+  return modelCheck.result;
+}
 function textField(value, max, required = false) {
   if (value == null && !required) return null;
   if (typeof value !== 'string' || value.length > max || (required && !value.trim())) {
@@ -57,6 +80,9 @@ export async function sendAsk(request, response, {
     response.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'});
     response.end(JSON.stringify(value));
   };
+  if (request.method === 'GET' && new URL(request.url || '/api/ask','http://localhost').searchParams.get('check') === 'model') {
+    return reply(200, await checkModel(env));
+  }
   if (request.method !== 'POST') {
     response.setHeader('Allow', 'POST');
     return reply(405, {error:'Send a question with POST.'});
