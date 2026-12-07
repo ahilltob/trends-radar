@@ -20,8 +20,7 @@ async function checkModel(env) {
         const list = (await r.json()).data;
         if (!Array.isArray(list)) return {state:'unverified',model:ASK_MODEL};
         const available = new Set(list.map(entry => entry.id));
-        return {state:available.has(ASK_MODEL) ? 'available' : 'unlisted',model:ASK_MODEL,
-          alternatives:['gpt-5.4-nano','gpt-6-luna'].filter(id => available.has(id))};
+        return {state:available.has(ASK_MODEL) ? 'available' : 'unlisted',model:ASK_MODEL};
       } catch { return {state:'unverified',model:ASK_MODEL}; }
     })();
     modelCheck = {result,expires:Date.now() + 300_000};

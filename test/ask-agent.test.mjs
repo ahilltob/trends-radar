@@ -66,7 +66,7 @@ test('live plans saved reads before web research and renders scoped observations
   assert.match(calls[0].input[0].content,/later observation/);
   assert.equal(calls.length,2);
   for (const call of calls) {
-    assert.equal(call.model,'gpt-5-mini');
+    assert.equal(call.model,'gpt-6-luna');
     assert.equal(call.max_output_tokens,2000);
     assert.equal(call.service_tier,'default');
     assert.equal(call.store,false);

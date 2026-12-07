@@ -1,9 +1,8 @@
 import { randomUUID } from 'node:crypto';
 
-// Standard gpt-5-mini, at most two Responses and four built-in web actions.
-// Allow 400k input tokens per step ($0.25/M), 4k output tokens ($2/M)
-// across both Responses, and $0.01 per web action. Round $0.648 up.
-// Keep the limit in sync with the provider's bounds before changing either.
+// The reserved allowance is intentionally larger than an expected Luna query.
+// Two bounded Responses, at most four web actions, 2k output tokens per call.
+// Keep the server and SQL reservation in sync if these limits or prices change.
 export const ASK_QUESTION_CENTS = 65;
 
 export function askBudgetConfig(env = {}) {

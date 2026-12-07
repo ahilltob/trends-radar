@@ -30,7 +30,7 @@ On the hosted site, **Collected feeds** can answer simple lookups directly from 
 
 The server uses its existing Supabase reader connection to reserve $0.65 of your allowance before each AI question. For example, $6.50 allows ten AI questions. The meter resets each calendar month in UTC. A reservation counts against this app's allowance even if the provider times out. OpenAI bills actual usage. If the allowance runs out, the app answers from saved records. X has its own budget. Ask reads saved X trends without fetching paid example posts.
 
-In **Live**, the model can look up saved records, then search and read web pages to investigate an explanation. **Replay** uses the map's selected time and saved evidence. The answer distinguishes when a feed first listed something from a possible reason for the attention.
+In **Live**, GPT-6 Luna can look up saved records, then search and read web pages to investigate an explanation. **Replay** uses the map's selected time and saved evidence. The answer distinguishes when a feed first listed something from a possible reason for the attention.
 
 ## Canadian city search interest
 

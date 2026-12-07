@@ -1,5 +1,5 @@
 // These limits also determine the amount that the API reserves before each paid question.
-export const ASK_MODEL = 'gpt-5-mini';
+export const ASK_MODEL = 'gpt-6-luna';
 export const ASK_LIMITS = Object.freeze({ responses: 2, outputTokens: 2000, webActions: 4, lookups: 3, timeoutMs: 55000 });
 const endpoint = 'https://api.openai.com/v1/responses';
 const kinds = ['place_trends', 'topic_history', 'headlines'];
@@ -86,7 +86,7 @@ export class AskServiceError extends Error {}
 function rejection(status, info, stage) {
   if (status === 401) return 'OpenAI rejected the API key. Check the production OPENAI_API_KEY.';
   if (status === 403) return 'OpenAI denied this project access. Check the API key permissions and model access.';
-  if (status === 404 && info?.code === 'model_not_found') return 'OpenAI could not find the configured model for this project. Check model access.';
+  if (status === 404 && info?.code === 'model_not_found') return 'OpenAI could not access ' + ASK_MODEL + ' during the ' + stage + ' step. Check project model access.';
   if (status === 404) return 'OpenAI could not find a resource during the ' + stage + ' step.';
   if (['insufficient_quota','billing_hard_limit_reached','billing_not_active'].includes(info?.code) ||
       info?.type === 'insufficient_quota' || status === 402) return 'The OpenAI API project has no available spending quota. Check its credit balance and billing limits.';
