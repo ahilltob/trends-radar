@@ -41,15 +41,15 @@ test('CTV publication matches the original Published field used by replay', asyn
   assert.equal(uncertain.publishedAt, null);
 });
 
-test('only attempts two distinct allowed destinations and returns the final publisher URL', async () => {
+test('stops after two distinct readable pages and returns the final publisher URL', async () => {
   const calls = [];
   const leads = ['http://cbc.ca/story', 'https://reader@cbc.ca/story', 'https://cbc.ca:444/story',
-    'https://cbc.ca.other.example/story', 'https://someone.cbc.ca/story', 'https://127.0.0.1/a',
+    'https://localhost/story', 'https://127.0.0.1/a',
     url + '#top', url, 'https://www.nbcsports.com/nfl/story', 'https://www.nfl.com/news/third'];
   const fetchImpl = async target => {
     calls.push(target);
     if (target === url) return Response.redirect('https://ici.radio-canada.ca/story', 301);
-    return page(article);
+    return page(target.startsWith('https://www.nbcsports.com/') ? article.replaceAll('library','stadium') : article);
   };
   const results = await readAskPages(leads.map(url => ({url})), {fetchImpl});
   assert.equal(calls.length, 3);
@@ -57,8 +57,28 @@ test('only attempts two distinct allowed destinations and returns the final publ
   assert.equal(results[0].publishedAt, null);
 });
 
+test('skips duplicate search URLs and tries later leads after a blocked article and mirrored text', async () => {
+  const leads = [
+    url, url + '?utm_source=x', 'https://news.community.ca/announcement',
+    'https://other.community.ca/mirror', 'https://news.sportsnet.ca/update', 'https://unused.community.ca/story'
+  ];
+  const calls = [];
+  let active = 0, peak = 0;
+  const results = await readAskPages(leads.map(url => ({url})), {fetchImpl:async target => {
+    calls.push(target);
+    peak = Math.max(peak, ++active);
+    await new Promise(resolve => setImmediate(resolve));
+    active--;
+    if (target === url) return new Response(null,{status:403});
+    return page(target.includes('sportsnet') ? article.replaceAll('library','stadium') : article);
+  }});
+  assert.deepEqual(calls,[leads[0],leads[2],leads[3],leads[4]]);
+  assert.equal(peak,2);
+  assert.deepEqual(results.map(p => p.url),[leads[2],leads[4]]);
+});
+
 test('refuses disallowed redirected destinations and ends redirect loops', async () => {
-  for (const location of ['https://bad.example/article', 'https://user@www.nfl.com/path',
+  for (const location of ['https://127.0.0.1/article', 'https://user@www.nfl.com/path',
     'http://www.nfl.com/path', 'https://cbc.ca:8443/path', '', '/loop']) {
     const calls = [];
     const results = await readAskPages([{url}], {fetchImpl:async target => {
@@ -99,6 +119,34 @@ test('returns the relevant passage in a long article that covers several events'
     '</p><p>The Riverside Library opened its new reading room on Sunday.</p></article>';
   const [result] = await readAskPages([{url}], {topic:'riverside library',fetchImpl:async () => page(news)});
   assert.match(result.excerpt,/Riverside Library opened/);
+});
+
+test('reads an organizer announcement outside a news site and preserves short event details', async () => {
+  const organizer = 'https://news.community.ca/duyuru/kutuphane';
+  const title = 'Kütüphanemiz için bir haftalık dayanışma çağrısı';
+  const html = '<title>' + title + ' | Yerel Dernek</title><main><h1>' + title + '</h1>' +
+    '<time itemprop="datePublished" datetime="2026-10-19">19 Ekim</time>' +
+    '<p>Gelecek hafta kütüphanenin açık kalmasını sağlamak için düzenlediğimiz imza kampanyasına katılın.</p>' +
+    '<p>Belediye toplantısından önce mahalle sakinlerini bu konuda çevrimiçi bir tartışmaya davet ediyoruz.</p>' +
+    '<ul><li>Tarih: 21 Ekim</li><li>Etiket: <strong>#Kütüphanemiz</strong></li></ul></main>';
+  const [result] = await readAskPages([{url:organizer}], {topic:'#Kütüphanemiz',fetchImpl:async target => {
+    assert.equal(target,organizer);
+    return page(html);
+  }});
+  assert.equal(result.title,title);
+  assert.equal(result.publishedAt,'2026-10-19');
+  assert.match(result.excerpt,/mahalle sakinlerini/);
+  assert.match(result.excerpt,/Tarih: 21 Ekim Etiket: #Kütüphanemiz/);
+  const localized = html.replace(/<time.*?<\/time>/,'<div>By the organizers • <span>Ekim 19, 2026</span> • 2 min read</div>');
+  const [printed] = await readAskPages([{url:organizer}], {fetchImpl:async () => page(localized)});
+  assert.equal(printed.publishedAt,null);
+  assert.match(printed.excerpt,/Ekim 19, 2026/);
+});
+
+test('generic pages cannot pass standalone article detection with linked teasers', async () => {
+  const html = '<main><title>Regional updates</title><h1>Regional updates</h1>' +
+    '<p><a href="/teaser1">' + body + '</a></p><p><a href="/teaser2">' + body + '</a></p></main>';
+  assert.deepEqual(await readAskPages([{url}], {fetchImpl:async () => page(html)}), []);
 });
 
 test('honors the enclosing request cancellation and isolates an unavailable publisher', async () => {

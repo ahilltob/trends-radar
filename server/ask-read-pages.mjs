@@ -1,28 +1,17 @@
-import { NEWS_OUTLETS } from './news.mjs';
+import { publicPageUrl, fetchPublicPage } from './ask-public-page.mjs';
 import { plainFeedText } from './rss.mjs';
 import { ctvPublishedTime } from './article-publication.mjs';
 
-const hosts = new Set([
-  ...NEWS_OUTLETS.flatMap(outlet => outlet.hosts),
-  'apnews.com', 'reuters.com', 'bbc.com', 'npr.org', 'nbcnews.com', 'cbsnews.com',
-  'cnn.com', 'pbs.org', 'nytimes.com', 'washingtonpost.com', 'thestar.com', 'theglobeandmail.com',
-  'canada.ca', 'statcan.gc.ca', 'weather.gc.ca', 'elections.ca', 'usa.gov', 'nasa.gov',
-  'weather.gov', 'noaa.gov', 'usgs.gov', 'cdc.gov', 'bls.gov', 'census.gov',
-  'tsn.ca', 'sportsnet.ca', 'espn.com', 'nbcsports.com', 'cbssports.com',
-  'nfl.com', 'steelers.com', 'steelersdepot.com', 'nhl.com', 'nba.com', 'wnba.com',
-  'mlb.com', 'mlssoccer.com', 'cfl.ca', 'olympics.com'
-]);
 const pageBytes = 768 * 1024;
+const words = new Intl.Segmenter(undefined, {granularity:'word'});
 
-function permittedUrl(input, base) {
-  try {
-    if (typeof input !== 'string' || !input.trim() || input.length > 2048) return null;
-    const url = new URL(input, base);
-    if (url.protocol !== 'https:' || url.username || url.password || url.port ||
-        !hosts.has(url.hostname.replace(/^www\./, ''))) return null;
-    url.hash = '';
-    return url.href;
-  } catch { return null; }
+function hasArticleText(body) {
+  if (body.length < 120) return false;
+  let count = 0;
+  for (const part of words.segment(body.slice(0, 8000))) {
+    if (part.isWordLike && ++count === 18) return true;
+  }
+  return false;
 }
 
 function attributes(tag) {
@@ -69,28 +58,54 @@ function extractPage(html, url, topic) {
     if (attrs.content) meta[(attrs.property || attrs.name || attrs.itemprop || '').toLowerCase()] = attrs.content;
   }
   const headTitle = plainFeedText(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(visible)?.[1] || '');
-  const title = plainFeedText((typeof schema.headline === 'string' && schema.headline) || meta['og:title'] || headTitle ||
-    /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(visible)?.[1] || '').slice(0, 280);
+  const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(visible);
+  const headingText = plainFeedText(heading?.[1] || '');
+  const title = plainFeedText((typeof schema.headline === 'string' && schema.headline) || meta['og:title'] || headingText || headTitle).slice(0, 280);
   if (!title || restricted.test(title) || restricted.test(headTitle)) return null;
 
   const article = /<article\b[^>]*>([\s\S]*?)(?:<\/article\s*>|$)/i.exec(visible)?.[1];
   const main = /<main\b[^>]*>([\s\S]*?)(?:<\/main\s*>|$)/i.exec(visible)?.[1];
-  const region = article || main || visible;
-  const paragraphs = [...region.matchAll(/<p\b[^>]*>([\s\S]*?)<\/p\s*>/gi)]
-    .map(([, raw]) => plainFeedText(raw)).filter(Boolean);
-  if (paragraphs.some(p => p.length < 350 && (restricted.test(p) || paywall.test(p)))) return null;
+  const region = article || main || (heading ? visible.slice(heading.index + heading[0].length) : visible);
+  const blocks = [...region.matchAll(/<(p|li)\b[^>]*>([\s\S]*?)<\/\1\s*>/gi)]
+    .map(([, tag, raw]) => ({tag:tag.toLowerCase(), text:plainFeedText(raw),
+      prose:plainFeedText(raw.replace(/<a\b[^>]*>[\s\S]*?<\/a\s*>/gi, ' '))}));
+  if (blocks.some(b => b.text.length < 350 && (restricted.test(b.text) || paywall.test(b.text)))) return null;
   const text = typeof schema.articleBody === 'string' ? plainFeedText(schema.articleBody) : '';
-  // An article designation or a dedicated article element distinguishes a story from a homepage full of teasers.
-  if (!article && !schema['@type'] && meta['og:type']?.toLowerCase() !== 'article') return null;
-  const body = text.length >= 120 ? text : paragraphs.filter(p => p.length >= 40).join(' ');
-  if (body.length < 120 || body.split(/\s+/).length < 18 || restricted.test(body) || paywall.test(body.slice(0, 320))) return null;
+  // Original announcements sometimes have no article markup. Require a matching
+  // document title, one main heading, and substantial prose outside of links.
+  const publisherTitle = plainFeedText(meta['og:title'] || headTitle).toLowerCase();
+  const standalone = headingText.length >= 12 && publisherTitle.includes(headingText.toLowerCase())
+    && new URL(url).pathname !== '/' && !/<h1\b/i.test(visible.slice(heading.index + heading[0].length))
+    && blocks.filter(b => b.tag === 'p' && b.prose.length >= 70).length >= 2;
+  if (!article && !schema['@type'] && meta['og:type']?.toLowerCase() !== 'article' && !standalone) return null;
+  // Short list items can carry an announcement's date, location and official hashtag.
+  const body = text.length >= 120 ? text : blocks.filter(b => b.prose && (b.tag === 'li' || b.text.length >= 30))
+    .map(b => b.text).join(' ');
+  if (!hasArticleText(body) || restricted.test(body) || paywall.test(body.slice(0, 320))) return null;
+  const publicationTag = [...region.matchAll(/<time\b[^>]*>/gi)].map(([tag]) => attributes(tag))
+    .find(attrs => attrs.itemprop?.toLowerCase().split(/\s+/).includes('datepublished'));
   const publishedAt = new URL(url).hostname.replace(/^www\./, '') === 'ctvnews.ca'
     ? ctvPublishedTime(visible)
-    : publicationTime(schema.datePublished) || publicationTime(meta['article:published_time']) || publicationTime(meta.datepublished);
+    : publicationTime(schema.datePublished) || publicationTime(meta['article:published_time']) ||
+      publicationTime(meta.datepublished) || publicationTime(publicationTag?.datetime);
+  // Some announcements display a localized date in the byline with no machine
+  // timestamp. Keep the printed date as evidence; never infer an ISO timestamp.
+  let displayedDate;
+  if (!publishedAt && heading) {
+    const introduction = visible.slice(heading.index + heading[0].length, heading.index + heading[0].length + 6000);
+    const leadText = plainFeedText(introduction.replace(/<[^>]*>/g, ' ')).slice(0, 1200);
+    displayedDate = /[•·|]\s*([\p{L}\p{M}\d, .\/-]{4,45}?\b(?:19|20)\d{2})\s*[•·|]\s*\d+\s*min(?:ute)?s?\b/iu.exec(leadText)?.[1]?.trim();
+  }
   // A roundup can mention the selected person or event well below the introduction.
-  const mention = topic ? body.toLowerCase().indexOf(topic.toLowerCase()) : -1;
-  const start = mention > 1200 ? Math.max(0,body.lastIndexOf(' ', mention - 380)) : 0;
-  return { url, title, publishedAt, excerpt: body.slice(start, start + 1600).trim() };
+  const subject = topic.replace(/^[#@]/, '').toLowerCase();
+  const mention = subject ? body.toLowerCase().indexOf(subject) : -1;
+  let excerpt = body.slice(0, 1600);
+  if (mention > 1200) {
+    const start = Math.max(0, mention - 300);
+    excerpt = body.slice(0, 380).trim() + ' … ' + body.slice(start, start + 1216).trim();
+  }
+  if (displayedDate) excerpt = ('Byline: ' + displayedDate + '. ' + excerpt).slice(0, 1600);
+  return { url, title, publishedAt, excerpt:excerpt.trim() };
 }
 
 async function readPage(start, fetchImpl, signal, topic) {
@@ -100,12 +115,14 @@ async function readPage(start, fetchImpl, signal, topic) {
     const reader = response.body?.getReader();
     try {
       if ([301, 302, 303, 307, 308].includes(response.status)) {
-        url = permittedUrl(response.headers.get('location'), url);
+        url = publicPageUrl(response.headers.get('location'), url);
         if (!url) return null;
         continue;
       }
       if (!response.ok || !reader || !/^text\/html(?:\s*;|$)/i.test(response.headers.get('content-type') || '')) return null;
-      const decoder = new TextDecoder();
+      const charset = /;\s*charset\s*=\s*["']?([\w.-]+)/i.exec(response.headers.get('content-type'))?.[1];
+      let decoder;
+      try { decoder = new TextDecoder(charset); } catch { decoder = new TextDecoder(); }
       let size = 0, html = '';
       while (size < pageBytes) {
         const { done, value } = await reader.read();
@@ -125,16 +142,45 @@ async function readPage(start, fetchImpl, signal, topic) {
   return null;
 }
 
-// Leads come from the search provider. Only the publisher's fetched HTML supplies evidence.
-export async function readAskPages(leads, { signal, fetchImpl = fetch, topic = '' } = {}) {
-  const deadline = AbortSignal.timeout(4000);
-  const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
-  const urls = new Set();
-  for (const lead of leads || []) {
-    const url = permittedUrl(lead?.url);
-    if (url) urls.add(url);
-    if (urls.size === 2) break;
+function pageKey(href) {
+  const url = new URL(href);
+  for (const key of [...url.searchParams.keys()]) {
+    if (/^(?:utm_|gclid$|fbclid$)/i.test(key)) url.searchParams.delete(key);
   }
-  const results = await Promise.all([...urls].map(url => readPage(url, fetchImpl, stop, topic).catch(() => null)));
-  return results.filter((page, index) => page && results.findIndex(other => other?.url === page.url) === index);
+  return url.href;
+}
+
+// Leads come from the search provider. Open up to two in parallel, then try the
+// next leads if the first pair was unreadable, redirected to the same story, or syndicated.
+export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage, topic = '' } = {}) {
+  const deadline = AbortSignal.timeout(6500);
+  const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
+  const candidates = new Map();
+  for (const lead of leads || []) {
+    const url = publicPageUrl(lead?.url);
+    if (!url) continue;
+    const key = pageKey(url);
+    if (!candidates.has(key)) candidates.set(key, url);
+    if (candidates.size === 4) break;
+  }
+  const urls = [...candidates.values()];
+  const pages = [];
+  const seenUrls = new Set(), excerpts = new Set();
+  for (let i = 0; i < urls.length && !stop.aborted; i += 2) {
+    const batch = await Promise.all(urls.slice(i, i + 2).map(url => {
+      const attempt = AbortSignal.any([stop, AbortSignal.timeout(2900)]);
+      return readPage(url, fetchImpl, attempt, topic).catch(() => null);
+    }));
+    for (const result of batch) {
+      if (!result) continue;
+      const urlKey = pageKey(result.url);
+      const bodyKey = result.excerpt.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
+      if (seenUrls.has(urlKey) || excerpts.has(bodyKey)) continue;
+      pages.push(result);
+      seenUrls.add(urlKey);
+      excerpts.add(bodyKey);
+      if (pages.length === 2) return pages;
+    }
+  }
+  return pages;
 }

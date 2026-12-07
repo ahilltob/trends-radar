@@ -126,7 +126,7 @@ export function mountAsk({onReplay}) {
       const answer = evidenceAnswer(result, onReplay);
       turns.append(answer);
       if (result.partial === true) {
-        progress.textContent = result.notice ? '' : 'There wasn’t enough evidence for a full answer.';
+        progress.textContent = result.notice || result.researchStatus ? '' : 'There wasn’t enough evidence for a full answer.';
       } else {
         progress.textContent = 'Answer ready.';
       }

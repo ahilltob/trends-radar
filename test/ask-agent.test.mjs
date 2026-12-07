@@ -215,7 +215,8 @@ test('a link that could not be opened is labelled as a search result, with no cl
     ? {kind:q.kind,rows:[],sources:[]} : {kind:q.kind,rows:[row],sources:[evidence]}});
   const answer = await request;
   assert.doesNotMatch(answer.answer,/surprise landing/);
-  assert.match(answer.answer,/search result you can check/i);
+  assert.match(answer.answer,/found a search result/i);
+  assert.equal(answer.researchStatus,'inconclusive');
   assert.equal(answer.sources.at(-1).url,url);
   assert.match(answer.sources.at(-1).title,/Search result/);
 });
@@ -240,16 +241,46 @@ test('a late Canadian spike uses its local date, then explains the event using a
     lookupResult:q => q.kind==='topic_history' ? {kind:q.kind,rows:[row],sources:[{...evidence,topicId:'library'}]} :
       {kind:q.kind,rows:[],sources:[]},
     readPages:async (leads,opts) => {assert.deepEqual(leads,[{url,title:''}]);assert.ok(opts.signal);return [article];},
-    outputs:[[search,message('Some results')],[message('The city opened its library that evening. [R2]')]]});
+    outputs:[[search,message('Some results')],[message(JSON.stringify({claims:[{
+      kind:'likely_trigger',statement:'The library opening likely drew attention that evening.',
+      support:[{sourceId:1,quote:'The city opened its new library on Sunday.'}]}]}))]]});
   const answer = await request;
-  assert.deepEqual(JSON.parse(calls[0].input[0].content),{topic:'Library',localDate:'December 6, 2026',query:'Library December 6, 2026'});
+  assert.deepEqual(JSON.parse(calls[0].input[0].content),{topic:'Library',localDate:'December 6, 2026',audience:'Canada',platform:'google'});
   assert.doesNotMatch(JSON.stringify(calls[0].input),/older interview/);
-  assert.equal(calls[0].max_tool_calls,1);
-  assert.equal(calls[1].max_tool_calls,3);
-  assert.equal(calls[1].tool_choice,'auto');
-  assert.deepEqual(JSON.parse(calls[1].input.at(-1).content).readArticles,[{...article,cite:'[R2]'}]);
+  assert.equal(calls[0].max_tool_calls,2);
+  assert.equal(calls[1].tools,undefined);
+  assert.equal(calls[1].text.format.strict,true);
+  assert.equal(JSON.parse(calls[1].input.at(-1).content).pages[0].excerpt,article.excerpt);
   assert.equal(answer.partial,undefined);
   assert.match(answer.answer,/ranked #1/);
-  assert.match(answer.answer,/opened its library that evening\. \[2\]/);
-  assert.deepEqual(answer.sources[1],{title:article.title,url});
+  assert.match(answer.answer,/^The library opening likely drew attention that evening\. \[1\]/);
+  assert.deepEqual(answer.sources[0],{title:article.title,url});
+});
+
+test('a named campaign uses its Canadian X snapshot and a translated, dated organizer passage', async () => {
+  const tag = '#ExtendTS2023', seen = '2026-12-07T02:00:00Z';
+  const url = 'https://organizer.ca/news/announcement';
+  const excerpt = 'Resmi hashtag: #ExtendTS2023. Üyelerimizi destek için paylaşıma davet ediyoruz.';
+  const article = {url,title:'Ekim ayında dijital etkinlik',publishedAt:'2026-10-19',excerpt};
+  const row = {topicId:'ts',title:tag,place:'Canada',placeId:'CA',source:'x',runStartedAt:seen,
+    firstSeenAt:seen,lastSeenAt:'2026-12-07T05:00:00Z',firstRank:1};
+  const current = {...evidence,topicId:'ts',placeId:'CA',source:'x',time:seen};
+  const {request,calls,reads} = setup({question:'Why is #ExtendTS2023 trending?',context:{source:'x',placeId:'CA'},
+    lookupResult:q=>q.kind === 'topic_history' ? {kind:q.kind,rows:[row],sources:[current]} :
+      {kind:q.kind,rows:q.kind==='place_trends'?[{title:'Petition 451-01325'}]:[],sources:[]},
+    readPages:async()=>[article],
+    outputs:[[{type:'web_search_call',action:{type:'search',sources:[{url}]}}],[message(JSON.stringify({claims:[{
+      kind:'background', statement:'In October, the organizers asked supporters to post using #ExtendTS2023.',
+      support:[{sourceId:1,quote:excerpt}]}]}))]]});
+  const result = await request;
+  assert.deepEqual(reads.map(q=>q.kind),['topic_history','headlines','place_trends']);
+  assert.equal(reads[0].topic,tag);
+  assert.equal(reads[2].to,seen);
+  assert.deepEqual(JSON.parse(calls[0].input[0].content),{topic:tag,localDate:'December 6, 2026',
+    audience:'Canada',platform:'x',otherTopicsInSameSnapshot:['Petition 451-01325']});
+  assert.equal(result.researchStatus,'context');
+  assert.match(result.answer,/^In October, the organizers/);
+  assert.match(result.answer,/December 6, 2026/);
+  assert.doesNotMatch(result.answer,/search result/i);
+  assert.deepEqual(result.sources,[{url,title:article.title},current]);
 });

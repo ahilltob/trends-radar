@@ -137,19 +137,22 @@ function lookupTrends(store, index, args, selected, range) {
     }
     const first = store.firstObservations.get(JSON.stringify([feed.source, feed.locationId, topicKey]));
     if (!first || Date.parse(first.time) > end) continue;
-    let lastMention, relatedText;
+    let lastMention, relatedText, runStartedAt;
     for (let i = last; i >= begin; i--) {
       const poll = feed.polls[i];
       const position = poll.topics?.indexOf(topicObject) ?? -1;
       if (position >= 0) {
         lastMention = poll;
         relatedText = poll.googleRelated?.[position];
+        let oldest = i;
+        while (oldest > begin && feed.polls[oldest - 1].topics?.includes(topicObject)) oldest--;
+        runStartedAt = feed.polls[oldest].time;
         break;
       }
     }
     if (!lastMention) continue;
     rows.push({...info, title:first.title, topicId:topicKey, firstSeenAt:first.time, firstRank:first.rank,
-      lastSeenAt:lastMention.time, rank:latest.topics.indexOf(topicObject) + 1 || null, rankAt:latest.time,
+      runStartedAt, lastSeenAt:lastMention.time, rank:latest.topics.indexOf(topicObject) + 1 || null, rankAt:latest.time,
       ...(relatedText ? {googleRelatedText:relatedText, googleRelatedAt:lastMention.time} : {})});
   }
   if (kind === 'topic_history') rows.sort((a,b) => a.firstSeenAt.localeCompare(b.firstSeenAt));
