@@ -7,7 +7,7 @@ function hostedStore(pathname) {
     throw new Error('Configure the hosted map’s Supabase read connection.');
   }
   return createSupabaseStore({ SUPABASE_URL, SUPABASE_PUBLISHABLE_KEY, RADAR_READ_TOKEN }, fetch,
-    { trackRanks:pathname === '/api/replay' });
+    { trackRanks:pathname === '/api/replay' || pathname === '/api/ask' });
 }
 
 // Each function serves only its API route. Supabase Cron owns collection.
@@ -23,6 +23,7 @@ export function hostedRoute(pathname) {
       });
       const { handle } = await app;
       const { search } = new URL(request.url, 'http://localhost');
+      if (pathname === '/api/ask') return await handle(request, response);
       await handle({ method: request.method, headers: request.headers, url: pathname + search }, response);
     } catch (error) {
       if (response.headersSent) return response.destroy();

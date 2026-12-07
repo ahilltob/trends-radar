@@ -1,0 +1,96 @@
+.intro-actions {
+  display: flex;
+  align-items: center;
+  align-self: center;
+  flex-shrink: 0;
+  gap: 10px;
+}
+.ask-launch, .ask-story, .trend-ask, .ask-suggestion {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  color: var(--mint);
+  border: 1px solid #335548;
+  border-radius: 7px;
+  background: #172c26;
+  font-weight: 600;
+}
+.ask-launch { padding: 8px 12px; font-size: 13px; }
+.ask-launch > span { display: inline-flex; }
+.ask-story { margin: 0 14px 10px; padding: 7px 10px; font-size: 13px; }
+.trend-ask { padding: 4px 7px; min-height: 28px; font-size: 12px; }
+.ask-launch:hover, .ask-story:hover, .trend-ask:hover, .ask-suggestion:hover { background: #233c32; }
+#ask-panel {
+  width: min(592px, calc(100% - 28px));
+  max-width: none;
+  max-height: min(730px, 88dvh);
+  min-height: min(360px, 80dvh);
+  padding: 0;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--border-strong);
+  border-radius: 14px;
+  box-shadow: 0 24px 88px #02090db3;
+}
+#ask-panel[open] { display: flex; flex-direction: column; }
+#ask-panel::backdrop { background: #050c10ba; }
+.ask-header, #ask-form { flex-shrink: 0; padding: 17px 20px; }
+.ask-header { display: flex; justify-content: space-between; align-items: flex-start; gap: 12px; border-bottom: 1px solid var(--line); }
+.ask-header h2 { display: flex; align-items: center; gap: 9px; margin: 0; font-size: 22px; }
+.ask-header h2 span { display: flex; color: var(--mint); }
+#ask-close { flex: none; }
+#ask-scope { margin: 7px 0 0; font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
+.ask-body { flex: 1; min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 20px; }
+#ask-start h3 { margin: 0 0 13px; font-size: 17px; }
+#ask-suggestions { display: flex; flex-wrap: wrap; gap: 8px; }
+.ask-suggestion { text-align: left; padding: 8px 10px; font-size: 13px; }
+#ask-turns { display: grid; gap: 12px; }
+.ask-question {
+  justify-self: end; max-width: 88%; margin: 0;
+  padding: 9px 13px; border: 1px solid #38584b;
+  border-radius: 12px 12px 3px 12px; background: #21372f;
+  color: #e9f7ef; font-size: 14px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.ask-answer { padding-block: 1px 8px; font-size: 14px; line-height: 1.55; overflow-wrap: anywhere; }
+.ask-answer:focus { outline: none; }
+.ask-byline { font-size: 12px; color: var(--mint); }
+.ask-answer-text { margin: 4px 0 8px; white-space: pre-wrap; }
+.ask-link { display: inline; padding: 0; color: var(--mint); text-decoration: underline; text-underline-offset: 3px; text-align: left; font: inherit; }
+.ask-sources { margin-top: 7px; font-size: 12px; color: var(--muted); }
+.ask-sources summary { width: fit-content; cursor: pointer; }
+.ask-sources ol { margin: 5px 0; padding-left: 22px; }
+.ask-sources li { padding: 3px 0 0 2px; }
+.ask-notice, #ask-progress { font-size: 12px; line-height: 1.45; color: var(--muted); }
+#ask-progress { margin: 10px 0 0; }
+#ask-progress:empty { margin: 0; }
+#ask-form { border-top: 1px solid var(--line); background: var(--inset); }
+.ask-label { display: block; font-size: 12px; font-weight: 600; margin: 0 0 6px; }
+.ask-composer {
+  display: flex; align-items: flex-end; gap: 6px; padding: 8px;
+  border: 1px solid var(--border-strong); border-radius: 9px; background: var(--surface);
+}
+.ask-composer:focus-within { border-color: var(--mint); }
+#ask-input {
+  flex: 1; min-width: 0; background: transparent; border: 0; color: var(--ink);
+  padding: 2px 4px; font: inherit; font-size: 15px; line-height: 1.4; resize: none;
+}
+#ask-input:focus-visible { outline: none; }
+#ask-send {
+  display: grid; place-items: center; color: #0d2c22; background: var(--mint);
+  width: 34px; height: 34px; flex-shrink: 0; border-radius: 7px;
+}
+#ask-send:disabled { opacity: .45; }
+@media (max-width: 660px) {
+  .intro { flex-wrap: wrap; gap: 12px; }
+  .intro-actions { width: 100%; }
+  .intro .mode-wrap { position: static; margin-left: auto; }
+  .intro .mode-wrap .mode-menu { right: 0; top: 100%; }
+  .intro-actions .mode-wrap { position: relative; top: auto; right: auto; }
+  .intro h1 { margin-right: 0; }
+}
+@media (max-width: 550px) {
+  .ask-header, #ask-form, .ask-body { padding: 14px; }
+  #ask-input { font-size: 16px; }
+  .trend-ask { min-height: 32px; }
+}

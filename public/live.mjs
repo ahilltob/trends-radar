@@ -35,7 +35,7 @@ function placeRow(place) {
     +'<span class="place-name"><b>'+text(place.name)+'</b><small>'+text(types[place.kind])+' · '+text(provider)+'</small></span>'+icon('right',16)+'</button>';
 }
 
-export function mountLive(container, {data, onReplay, onPosts}) {
+export function mountLive(container, {data, onReplay, onPosts, onAsk}) {
   let index, snapshots, health, displayedStates, selectedId = null, viaParent = null, query = '';
   const expanded = new Set();
   const interestTerms = new Map();
@@ -165,6 +165,7 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     const verb=source==='x'?'Open posts for ':'Replay ';
     return '<li class="trend-row"><span class="trend-rank">'+text(row.rank)+'</span>'
       +'<button class="trend-title" '+action+'="'+id+'" data-source="'+source+'" title="'+verb+name+'">'+name+'</button>'
+      +'<button type="button" class="trend-ask" data-ask-topic="'+id+'" data-source="'+source+'" title="Why is this trending?" aria-label="Why is '+name+' trending?">Why?</button>'
       +'<button class="trend-replay" data-replay-topic="'+id+'" data-source="'+source+'" title="Replay '+name+'" aria-label="Replay '+name+'">'+icon('play',13)+'</button></li>';
   }
   function feedCard(place, source) {
@@ -270,6 +271,7 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     if(action.openPlace)openPlace(action.openPlace);
     else if(action.postTopic)onPosts(action.postTopic);
     else if(action.replayTopic)onReplay(action.replayTopic,action.source);
+    else if(action.askTopic)onAsk(action.askTopic,action.source);
     else if(action.expandSource){
       const source=action.expandSource;
       if(expanded.has(source))expanded.delete(source);else expanded.add(source);
@@ -293,5 +295,5 @@ export function mountLive(container, {data, onReplay, onPosts}) {
     list.innerHTML=listEntries(current());list.scrollTop=0;
   });
   refreshIndex(data);render();
-  return {update,updateStatus,reset,openPlace};
+  return {update,updateStatus,reset,openPlace,selectedPlace:current};
 }

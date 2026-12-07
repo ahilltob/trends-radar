@@ -14,6 +14,24 @@ Open **offline/Trends-Radar.html** in a current browser. It opens in **Live** wi
 
 Google regions fill their province, territory, state, or district. Circles mark Google U.S. metros and diamonds mark X cities. A national feed colours the country and highlights its perimeter. Google and X have distinct national outlines in Overlay. Selecting a place shows its feed position and observation time.
 
+## Ask Trends Radar
+
+Open **Ask Trends Radar** and type a question, or click **Why?** beside a topic in Live. Try “What's trending in Canada?” or “Where did this topic appear first?” You can ask follow-ups and open the numbered sources to inspect a headline or see a feed on the map.
+
+For the offline walkthrough, open the moon-mission replay in **Overlay**. Pause at **8:45 a.m. ET** and ask “Where has it shown up?” Florida Google appears. At **9:05 a.m. ET**, ask again. Miami X appears too. All answers in the offline walkthrough use the fictional sample.
+
+On the hosted site, **Collected feeds** can answer simple lookups directly from saved records. To enable open-ended questions and web research, apply the project's Ask budget migration to Supabase. In the Vercel project's **Settings → Environment Variables**, set the following for Production and redeploy.
+
+| Variable | Value |
+| --- | --- |
+| `OPENAI_API_KEY` | An OpenAI API key with billing enabled. Mark the key sensitive. |
+| `AI_MONTHLY_BUDGET_USD` | Your monthly US-dollar allowance for Ask, entered as a number. |
+| `ASK_AI_ENABLED` | `true` to enable the hosted AI. |
+
+The server uses its existing Supabase reader connection to reserve $0.65 of your allowance before each AI question. For example, $6.50 allows ten AI questions. The meter resets each calendar month in UTC. A reservation counts against this app's allowance even if the provider times out. OpenAI bills actual usage. If the allowance runs out, the app answers from saved records. X has its own budget. Ask reads saved X trends without fetching paid example posts.
+
+In **Live**, the model can look up saved records, then search and read web pages to investigate an explanation. **Replay** uses the map's selected time and saved evidence. The answer distinguishes when a feed first listed something from a possible reason for the attention.
+
 ## Canadian city search interest
 
 Open **Canada → Ontario → Toronto** in Live. In **City search interest**, pick a term from Ontario’s Google list or Toronto’s X list, or type your own. **Open Google Explore** opens a separate tab with that province, term, and a seven-day window. Choose **City** in the geographic breakdown and look for Toronto. The link needs internet access only when you open it.

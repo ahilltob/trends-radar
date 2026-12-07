@@ -4,10 +4,11 @@ import live from '../api/live.js';
 import status from '../api/status.js';
 import posts from '../api/x/posts.js';
 import replay from '../api/replay.js';
+import ask from '../api/ask.js';
 
-async function invoke(route, url, method = 'GET') {
+async function invoke(route, url, method = 'GET', body) {
   const result = {};
-  await route({ method, url, headers: { host: 'radar.example' } }, {
+  await route({ method, url, body, headers: { host: 'radar.example', ...(body && {'content-type':'application/json'}) } }, {
     setHeader() {},
     writeHead(code, headers) { Object.assign(result, { code, headers }); },
     end(body) { result.body = JSON.parse(body); }
@@ -60,6 +61,12 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   assert.deepEqual(replayData.body.feeds[0].snapshots, [{time,rank:1,total:1}]);
   assert.equal((await invoke(status, '/api/status')).body.google.intervalMinutes, 15);
   assert.equal((await invoke(live, '/api/live', 'POST')).code, 405);
+  const savedAnswer = await invoke(ask, '/api/ask', 'POST', {
+    question:'What is trending in Canada?', context:{mode:'live',source:'google'}
+  });
+  assert.equal(savedAnswer.code,200);
+  assert.equal(savedAnswer.body.mode,'saved');
+  assert.equal(savedAnswer.body.sources[0].topicId,result.body.topics[0].id);
   const disabled = await invoke(posts, '/api/x/posts?topic=example');
   assert.equal(disabled.code, 503);
   assert.match(disabled.body.error, /paid X collection is off/i);

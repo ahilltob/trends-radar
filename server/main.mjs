@@ -13,6 +13,7 @@ import { createSupabaseStore, supabaseConfigured } from './supabase.mjs';
 import { packFirstSightings } from '../public/observation-wire.mjs';
 import { readCloudNews, sendNews } from './news-api.mjs';
 import { createLocalNews } from './local-news.mjs';
+import { sendAsk } from './ask-api.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const publicDir = path.join(root, 'public');
@@ -266,10 +267,6 @@ export async function createRadarServer({
   }
 
   async function handle(request, response) {
-    if (request.method !== 'GET' && request.method !== 'HEAD') {
-      response.setHeader('Allow', 'GET, HEAD');
-      return json(response, 405, { error: 'Method not allowed.' });
-    }
     let url, pathname;
     try {
       url = new URL(request.url, 'http://localhost');
@@ -277,6 +274,14 @@ export async function createRadarServer({
       if (/[\\\x00]/.test(pathname)) throw new Error();
     } catch {
       return json(response, 400, { error: 'Invalid path.' });
+    }
+    if (pathname === '/api/ask') {
+      return sendAsk(request, response, {env, store, googleLocations,
+        readNews:(from, to) => localNews ? localNews.read(from, to) : readCloudNews(store, from, to)});
+    }
+    if (request.method !== 'GET' && request.method !== 'HEAD') {
+      response.setHeader('Allow', 'GET, HEAD');
+      return json(response, 405, { error: 'Method not allowed.' });
     }
     if (pathname === '/api/news') {
       return sendNews(request, response, (from, to) =>

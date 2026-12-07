@@ -7,6 +7,7 @@
   <link rel="stylesheet" href="./style.css">
   <link rel="stylesheet" href="./live.css">
   <link rel="stylesheet" href="./news.css">
+  <link rel="stylesheet" href="./ask.css">
 </head>
 <body>
   <header class="topbar"><div class="navinner">
@@ -23,8 +24,11 @@
   <main class="workspace">
     <div class="intro">
       <div><h1 id="view-title">Live map</h1><p id="view-description">Explore the latest Google searches and X conversations across Canada and the U.S.</p></div>
+      <div class="intro-actions">
+      <button class="ask-launch" id="ask-launch" type="button" aria-haspopup="dialog"><span data-icon="message" data-size="16"></span>Ask Trends Radar</button>
       <div class="popwrap mode-wrap"><button class="mode-btn" id="mode-button" aria-expanded="false"><i></i><span id="mode-label">Sample data</span><span data-icon="down" data-size="15"></span></button>
         <div class="popmenu mode-menu" id="mode-menu" hidden><div class="menu-heading">Data source</div><button data-mode="sample">Sample data <small>Fictional snapshots, available offline</small></button><button data-mode="live">Collected feeds <small>Latest snapshots from the local server</small></button></div>
+      </div>
       </div>
     </div>
     <div id="live-view" aria-label="Live map and latest feeds"></div>
@@ -89,5 +93,14 @@
     <footer><span><i class="footer-dot"></i><span id="footer-status">Offline sample</span></span><span><span data-icon="clock" data-size="13"></span>All times Eastern</span></footer>
   </main>
   <dialog id="dialog"><div class="dialog-head"><h2 id="dialog-title"></h2><button class="icon-btn" id="close-dialog" aria-label="Close dialog"><span data-icon="close"></span></button></div><div id="dialog-content"></div></dialog>
+  <dialog id="ask-panel" aria-labelledby="ask-title" aria-describedby="ask-scope">
+    <div class="ask-header"><div><h2 id="ask-title"><span data-icon="message" data-size="20"></span>Ask Trends Radar</h2><p id="ask-scope"></p></div><button id="ask-close" class="icon-btn" type="button" aria-label="Close questions"><span data-icon="close"></span></button></div>
+    <div class="ask-body" id="ask-body">
+      <div id="ask-start"><h3>What would you like to know?</h3><div id="ask-suggestions"></div></div>
+      <div id="ask-turns" aria-label="Conversation"></div>
+      <p id="ask-progress" role="status" aria-live="polite"></p>
+    </div>
+    <form id="ask-form"><label class="ask-label" for="ask-input">Your question</label><div class="ask-composer"><textarea id="ask-input" rows="2" maxlength="800" required placeholder="Ask about a trend, place, or time…" enterkeyhint="send"></textarea><button type="submit" id="ask-send" aria-label="Send question" title="Send question"><span data-icon="arrow" data-size="19"></span></button></div></form>
+  </dialog>
   <script type="module" src="./app.mjs"></script>
 </body></html>

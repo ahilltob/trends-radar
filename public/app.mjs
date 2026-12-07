@@ -7,6 +7,7 @@ import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, he
 import { indexReport } from './replay-index.mjs';
 import { unpackLiveReport } from './observation-wire.mjs';
 import { mountNews, headlineExpiry } from './news.mjs';
+import { mountAsk } from './ask-ui.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -40,6 +41,7 @@ const levelKinds = {
 };
 let liveController;
 let news;
+let ask;
 let pinnedHeadline = null, pinExpires = Infinity;
 let feedStart = state.start, feedEnd = state.end;
 function pinHeadline(article) {
@@ -240,7 +242,7 @@ function renderStories() {
   if (featuredTopic !== topic && topic) {
     const image=topic.image?'<img src="'+esc(asset(topic.image))+'" alt="">':'';
     const extra=topic.category || 'Collected trend';
-    $('feature-wrap').innerHTML='<div class="featured">'+image+'<span class="selected-label">'+icon('check',11)+'Selected story</span><div><h3>'+esc(topic.title)+'</h3><p>'+esc(extra)+'</p></div></div>';
+    $('feature-wrap').innerHTML='<div class="featured">'+image+'<span class="selected-label">'+icon('check',11)+'Selected story</span><div><h3>'+esc(topic.title)+'</h3><p>'+esc(extra)+'</p></div></div><button type="button" class="ask-story" data-ask-story>'+icon('message',14)+'Why is this trending?</button>';
   } else if (!topic && !$('feature-wrap').querySelector('.empty')) $('feature-wrap').innerHTML='<p class="empty">Stories appear here after a feed is collected.</p>';
   featuredTopic = topic;
   syncPostsButton();
@@ -502,6 +504,7 @@ function applyLive(data,initial){
 }
 function selectDataset(data) {
   pause();
+  if (state.data.mode !== data.mode) ask?.reset();
   pinHeadline(null);
   currentHistory=null;
   if(data.mode==='live')applyLive(data,true);
@@ -546,7 +549,7 @@ async function setMode(mode,automatic=false){
     if(!automatic && savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
     const data=await readLiveReport();if(version!==modeVersion)return;
     if(automatic && !data.status.google.enabled && !data.status.x.enabled && !data.latestFeeds?.length)return;
-    if(automatic && state.view!=='live')return;
+    if(automatic && (state.view!=='live' || $('ask-panel').open))return;
     selectDataset(data);watchCollector(version);
   }catch(err){if(version===modeVersion && !automatic)modal('Collected feeds unavailable','<p>'+esc(err.message)+'</p>'+collectorInstructions);}
 }
@@ -635,7 +638,39 @@ $('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.se
   }
   focusMap($('map'),loc);
 }};
-liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:id=>replayTopic(id),onPosts:viewPosts});
+function openAsk(topicId, source, question) {
+  pause();
+  closeMenus();
+  const replay = state.view === 'replay';
+  const place = replay ? locationIndex.get(state.selectedId) : state.view === 'live' ? liveController.selectedPlace() : null;
+  const country = place?.country || (replay && state.country !== 'all' ? state.country : null);
+  const topic = reportIndex.topics.get(topicId || (replay ? state.topicId : null));
+  const asOf = replay ? state.now : isSample() ? Date.parse(SAMPLE.end) : Date.now();
+  ask.open({
+    mode:replay ? 'replay' : 'live', source:source || (replay ? state.source : 'both'),
+    topicId:topic?.id || null, topicTitle:topic?.title || null,
+    placeId:place?.id || null, placeName:place?.name || null, country,
+    asOf:new Date(asOf).toISOString()
+  }, isSample(), question);
+}
+function openAskReplay(citation) {
+  if (!reportIndex.topics.has(citation.topicId)) return;
+  ask.close();
+  replayTopic(citation.topicId);
+  if (citation.source === 'google' || citation.source === 'x') switchSource(citation.source);
+  const at = Date.parse(citation.time);
+  if (Number.isFinite(at)) seekReplay(at);
+  const feedId = citation.source === 'x' && ['CA', 'US'].includes(citation.placeId)
+    ? 'x-'+citation.placeId.toLowerCase() : citation.placeId;
+  if (feedId && placeIds.has(feedId)) selectPlace(feedId, true);
+}
+$('ask-launch').onclick=()=>openAsk();
+$('feature-wrap').addEventListener('click', event => {
+  if (event.target.closest('[data-ask-story]')) openAsk(state.topicId,state.source,'Why is this trending?');
+});
+ask=mountAsk({onReplay:openAskReplay});
+liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:id=>replayTopic(id),onPosts:viewPosts,
+  onAsk:(id,source)=>openAsk(id,source,'Why is this trending?')});
 news=mountNews({readApi,onReplay:replayTopic,onSeek:seekReplay,onOpen:()=>setView('news'),
   onLoad:()=>{if(state.view==='news')updateNews();else if(state.view==='replay'){renderFrame();if(state.playing)startClock();}}});
 render();
