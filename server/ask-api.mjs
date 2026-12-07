@@ -1,6 +1,7 @@
 import { createAskRecords } from './ask-records.mjs';
 import { ASK_MODEL, AskServiceError, runAskAgent } from './ask-agent.mjs';
-import { askBudgetConfig, reserveAskBudget } from './ask-budget.mjs';
+import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget.mjs';
+import { createAskUsage } from './ask-usage.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
 
 const maxBytes = 24 * 1024;
@@ -73,7 +74,7 @@ async function parseBody(request) {
 }
 
 export async function sendAsk(request, response, {
-  store, env, readNews, googleLocations, reserve = reserveAskBudget, run = runAskAgent
+  store, env, readNews, googleLocations, reserve = reserveAskBudget, settle = settleAskBudget, run = runAskAgent
 }) {
   const reply = (status, value) => {
     response.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'});
@@ -99,20 +100,27 @@ export async function sendAsk(request, response, {
     let notice = {
       savedOnly:'This answer uses saved Trends Radar records.',
       disabled:'Web research is off. This answer uses saved Trends Radar records.',
-      limit:'The monthly AI allowance has been reached. This answer uses saved records.',
+      limit:input.context.mode === 'live'
+        ? 'Live research was skipped because the remaining monthly AI allowance was too low to start this question.'
+        : 'AI analysis was skipped because the remaining monthly allowance was too low to start this question.',
       unavailable:'The AI allowance could not be checked. This answer uses saved records.'
     }[budget.reason];
     if (budget.reserved) {
+      const usage = createAskUsage();
+      let answer;
       try {
-        const result = await run({...input, lookup, apiKey:env.OPENAI_API_KEY});
-        return reply(200, result);
+        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';
         notice = message + ' This answer uses saved records.';
+      } finally {
+        await settle({env, request:store.request, attempt:budget.attempt, usage:usage.result()});
       }
+      if (answer) return reply(200, answer);
     }
-    const result = await answerFromRecords({...input, lookup, topics:store.topics});
+    const result = await answerFromRecords({...input, lookup, topics:store.topics,
+      liveResearchBlocked:input.context.mode === 'live' && budget.reason === 'limit'});
     return reply(200, {...result,notice});
   } catch {
     return reply(503, {error:'The saved feeds are temporarily unavailable. Please try again.'});

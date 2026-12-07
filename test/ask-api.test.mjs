@@ -58,7 +58,47 @@ test('budget refusal and model errors both leave saved lookups available', async
   });
   assert.equal(why.result.partial,true);
   assert.ok(why.result.sources.length);
-  const failed = await ask(body, {reserve:async()=>({reserved:true}),run:async()=>{throw new Error('vendor');}});
+  assert.match(why.result.notice,/AI analysis was skipped/);
+  assert.doesNotMatch(why.result.notice,/live research/i);
+  const settled = [];
+  const failed = await ask(body, {reserve:async()=>({reserved:true,attempt:'a'}), settle:async args=>settled.push(args),
+    run:async()=>{throw new Error('vendor');}});
+  assert.equal(settled[0].attempt,'a');
+  assert.deepEqual(settled[0].usage, {costMicros:0,calls:[]});
   assert.equal(failed.result.mode,'saved');
   assert.match(failed.result.notice,/service/);
+});
+
+test('a successful answer settles its own request before the response is sent', async () => {
+  const result = {mode:'agent',answer:'A saved finding',sources:[]};
+  const response = await ask({question:'What was trending?',context}, {
+    reserve:async()=>({reserved:true,attempt:'owner'}),
+    run:async({usage})=>{
+      const receipt = usage.start('answer',false);
+      receipt.received(new Response(),{status:'completed',model:'gpt-6-luna',service_tier:'default',
+        usage:{input_tokens:1000,output_tokens:200,input_tokens_details:{cached_tokens:0,cache_write_tokens:0}}});
+      return result;
+    },
+    settle:async({attempt,usage})=>{assert.equal(attempt,'owner'); assert.equal(usage.costMicros,200);}
+  });
+  assert.deepEqual(response.result,result);
+});
+
+test('a blocked live Why question gives the saved rank, time and source and explains the skipped research', async () => {
+  const liveStore = new RadarStore();
+  const seen = new Date(Date.now() - 60_000).toISOString();
+  liveStore.apply({type:'feed', locationId:'CA', source:'google', time:seen, rows:[{title:'mason rudolph'}]});
+  const topic = [...liveStore.topics.values()][0];
+  const body = {question:'Why is this trending?', context:{mode:'live', source:'google', placeId:'CA',
+    topicId:topic.id, topicTitle:topic.title}};
+  const response = await ask(body, {store:liveStore, reserve:async()=>({reserved:false,reason:'limit'}),
+    run:()=>assert.fail('a declined reservation started research')});
+  assert.equal(response.status,200);
+  assert.equal(response.result.mode,'saved');
+  assert.equal(response.result.partial,true);
+  assert.deepEqual(response.result.sources.map(row=>[row.placeId,row.time]),[['CA',seen]]);
+  assert.match(response.result.answer,/Canada first listed “mason rudolph”.*ET \(rank #1\)\. \[1\]/);
+  assert.match(response.result.answer,/no matching saved headline/);
+  assert.doesNotMatch(response.result.answer,/These records show timing/);
+  assert.match(response.result.notice,/Live research was skipped because the remaining monthly AI allowance/);
 });

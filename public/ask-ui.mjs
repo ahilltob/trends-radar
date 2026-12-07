@@ -57,6 +57,7 @@ function evidenceAnswer(result, onReplay) {
     }
   }
   card.append(body);
+  if (result.notice) card.append(element('p','ask-notice',result.notice));
   if (entries.length) {
     const details = element('details','ask-sources');
     details.append(element('summary','',entries.length+' '+(entries.length===1?'source':'sources')));
@@ -70,7 +71,6 @@ function evidenceAnswer(result, onReplay) {
     details.append(list);
     card.append(details);
   }
-  if (result.notice) card.append(element('p','ask-notice',result.notice));
   return card;
 }
 
@@ -125,7 +125,11 @@ export function mountAsk({onReplay}) {
       lastQuestion = question;
       const answer = evidenceAnswer(result, onReplay);
       turns.append(answer);
-      progress.textContent = result.partial === true ? 'There wasn’t enough evidence for a full answer.' : 'Answer ready.';
+      if (result.partial === true) {
+        progress.textContent = result.notice ? '' : 'There wasn’t enough evidence for a full answer.';
+      } else {
+        progress.textContent = 'Answer ready.';
+      }
       input.placeholder = 'Ask a follow-up…';
       answer.tabIndex = -1;
       answer.focus({preventScroll:true});

@@ -28,7 +28,7 @@ On the hosted site, **Collected feeds** can answer simple lookups directly from 
 | `AI_MONTHLY_BUDGET_USD` | Your monthly US-dollar allowance for Ask, entered as a number. |
 | `ASK_AI_ENABLED` | `true` to enable the hosted AI. |
 
-The server uses its existing Supabase reader connection to reserve $0.65 of your allowance before each AI question. For example, $6.50 allows ten AI questions. The meter resets each calendar month in UTC. A reservation counts against this app's allowance even if the provider times out. OpenAI bills actual usage. If the allowance runs out, the app answers from saved records. X has its own budget. Ask reads saved X trends without fetching paid example posts.
+Each AI question temporarily reserves $0.65 from the monthly allowance. On completion, the server calculates the cost from OpenAI's reported token usage and billable searches and releases the rest. A question costing $0.02 returns $0.63 to the available balance. If a provider response is lost or usage is incomplete, the reservation stays pending for reconciliation. The meter uses UTC calendar months. If the remaining allowance cannot cover a new reservation, the app answers from saved records and explains why research was skipped. X has its own budget.
 
 In **Live**, GPT-6 Luna can look up saved records, then search and read web pages to investigate an explanation. **Replay** uses the map's selected time and saved evidence. The answer distinguishes when a feed first listed something from a possible reason for the attention.
 

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { ASK_QUESTION_CENTS, askBudgetConfig, reserveAskBudget } from '../server/ask-budget.mjs';
+import { ASK_QUESTION_CENTS, askBudgetConfig, reserveAskBudget, settleAskBudget } from '../server/ask-budget.mjs';
 
 const env = {ASK_AI_ENABLED:'true', OPENAI_API_KEY:'test-only', AI_MONTHLY_BUDGET_USD:'1.30', RADAR_READ_TOKEN:'a'.repeat(43)};
 const stub = value => async () => Response.json(value);
@@ -24,11 +24,12 @@ test('only a positive durable reservation can authorize a provider request', asy
     options = init;
     return Response.json('reserved');
   };
-  assert.deepEqual(await reserveAskBudget({env, request}), {reserved:true, reason:'reserved'});
+  const grant = await reserveAskBudget({env, request});
   assert.equal(options.method, 'POST');
   assert.equal(options.headers['x-radar-read-token'], env.RADAR_READ_TOKEN);
   assert.equal(options.body.includes(env.OPENAI_API_KEY), false);
   const {p_attempt, p_monthly_cents, p_question_cents} = JSON.parse(options.body);
+  assert.deepEqual(grant, {reserved:true, reason:'reserved', attempt:p_attempt});
   assert.match(p_attempt, /^[a-f0-9-]{36}$/);
   assert.equal(p_monthly_cents, 130);
   assert.equal(p_question_cents, ASK_QUESTION_CENTS);
@@ -37,6 +38,19 @@ test('only a positive durable reservation can authorize a provider request', asy
   }
   assert.deepEqual(await reserveAskBudget({env, request:stub('limit')}), {reserved:false, reason:'limit'});
   assert.deepEqual(await reserveAskBudget({env:{...env, AI_MONTHLY_BUDGET_USD:'0.01'}}), {reserved:false, reason:'limit'});
+});
+
+test('settlement retries with exactly the same receipt after a lost database response', async () => {
+  const sent = [];
+  const request = async (url, options) => {
+    assert.equal(url, 'rpc/settle_trends_radar_ask');
+    sent.push(JSON.parse(options.body));
+    if (sent.length === 1) throw new Error('lost reply');
+    return Response.json('settled');
+  };
+  const usage = {costMicros:19875, calls:[{responseId:'resp_test'}]};
+  await settleAskBudget({env, request, attempt:'attempt', usage});
+  assert.deepEqual(sent, Array(2).fill({p_attempt:'attempt', p_cost_micros:19875, p_receipt:{calls:usage.calls}}));
 });
 
 test('lost, unconfigured and unsuccessful budget requests fail closed', async () => {

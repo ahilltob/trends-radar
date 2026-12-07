@@ -32,7 +32,7 @@ function namedTopic(question, topics) {
 
 const sourceName = key => key === 'x' ? 'X' : 'Google';
 
-export async function answerFromRecords({ question, history, context, lookup, topics }) {
+export async function answerFromRecords({ question, history, context, lookup, topics, liveResearchBlocked = false }) {
   const previous = history.filter(turn => turn.role === 'user').at(-1)?.content || '';
   const followup = /^(and\b|what about\b|how about\b|did it\b|where else\b|why\b.*\b(it|this)\b)/i.test(question);
   const topic = namedTopic(question, topics) || (context.topicId && {id:context.topicId,title:context.topicTitle})
@@ -84,7 +84,9 @@ export async function answerFromRecords({ question, history, context, lookup, to
         lines.push(row.outlet + ' reported “' + row.title + '”' + (row.publishedAt ? ' at ' + at(row.publishedAt) : '') + '.' + cite(result, row));
       }
       if (!result.rows.length) lines.push('I found no matching saved headline in this time window.');
-      if (why) lines.push('These records show timing. I can’t establish what caused people to search or post from these records alone.');
+      if (why && (result.rows.length || !liveResearchBlocked)) {
+        lines.push('These records show timing. I can’t establish what caused people to search or post from these records alone.');
+      }
     }
     if (!why && !headlines && !wantsHistory && (ranks || place || !context.topicId && /\b(map|feeds?)\b/i.test(question))) {
       const result = await lookup({kind:'place_trends', place, source, includeNearby, from, order:rising ? 'rising' : 'rank'});
