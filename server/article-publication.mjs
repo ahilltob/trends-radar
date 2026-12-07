@@ -3,7 +3,7 @@
 const prefixLimit = 256 * 1024;
 const inspectInterval = 8 * 1024;
 
-function publishedTime(html) {
+export function ctvPublishedTime(html) {
   const visible = html.replace(/<(script|style|template|noscript)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)|<!--[\s\S]*?(?:-->|$)/gi, '');
   const dates = /<p\b([^<>]*)>\s*Published:\s*(?:(?:&nbsp;|&#160;|&#xa0;)\s*)*<time\b([^<>]*)>/gi;
   for (const [, paragraph, time] of visible.matchAll(dates)) {
@@ -33,12 +33,12 @@ async function readPublication(article, fetchImpl, signal) {
     const decoder = new TextDecoder();
     while (bytes < prefixLimit) {
       const {value, done} = await reader.read();
-      if (done) return publishedTime(html + decoder.decode());
+      if (done) return ctvPublishedTime(html + decoder.decode());
       const chunk = value.subarray(0, prefixLimit - bytes);
       bytes += chunk.byteLength;
       html += decoder.decode(chunk, {stream:true});
       if (bytes >= nextCheck || bytes === prefixLimit) {
-        const at = publishedTime(html);
+        const at = ctvPublishedTime(html);
         if (at) return at;
         nextCheck = bytes + inspectInterval;
       }

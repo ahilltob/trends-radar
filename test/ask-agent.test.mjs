@@ -22,12 +22,12 @@ test('reports actionable provider failures without including raw upstream text',
       && !error.message.includes('private provider text'));
   }
 });
-function setup({ outputs, mode='live', lookupResult, signal, question='Where did it show up?', context={} }) {
+function setup({ outputs, mode='live', lookupResult, signal, question='Where did it show up?', context={}, readPages=async()=>[] }) {
   const calls = [], reads = [];
   const request = runAskAgent({
     question, context:{mode,topicId:'moon',asOf,...context},
     history:[{role:'user',content:'Where did moon mission appear?'},{role:'assistant',content:'The later observation is private.'}],
-    apiKey:'unit-test-key', signal,
+    apiKey:'unit-test-key', signal, readPages,
     lookup: async (query,opts) => {
       assert.ok(opts.signal instanceof AbortSignal);
       reads.push(query);
@@ -100,7 +100,7 @@ test('an unsupported model answer cannot present fabricated sources', async () =
   const {request} = setup({outputs:[plan(),[message('A fabricated cause [R99] [1]', [
     {type:'url_citation',url:'javascript:alert(1)',title:'Injected'}
   ])]]});
-  assert.deepEqual(await request,{mode:'ai',answer:'I couldn’t verify an answer from the available sources for this place and time.',sources:[]});
+  assert.deepEqual(await request,{mode:'ai',partial:true,answer:'I couldn’t verify an answer from the available sources for this place and time.',sources:[]});
 });
 
 test('an aborted request does not spend a model call', async () => {
@@ -227,4 +227,29 @@ test('verified lines stay intact when a local time contains abbreviations', asyn
   const {request} = setup({outputs:[plan(),[message(reply,[{type:'url_citation',url:'https://example.net/unread',
     start_index:reply.indexOf(quote),end_index:reply.length}])]]});
   assert.ok((await request).answer.startsWith(original+' [1]'));
+});
+
+test('a late Canadian spike uses its local date, then explains the event using a page the server read', async () => {
+  const url = 'https://www.cbc.ca/news/library-opening';
+  const seen = '2026-12-07T03:30:00Z';
+  const row = {title:'Library',topicId:'library',place:'Canada',placeId:'CA',source:'google',firstRank:1,
+    firstSeenAt:seen,googleRelatedText:'An older interview about the library'};
+  const search = {type:'web_search_call',status:'completed',action:{type:'search',sources:[{url}]}};
+  const article = {url,title:'Library opens',publishedAt:'2026-12-07T02:00:00Z',excerpt:'The city opened its new library on Sunday.'};
+  const {request,calls} = setup({question:'Why is this trending?',context:{topicId:'library',placeId:'CA',topicTitle:'Library'},
+    lookupResult:q => q.kind==='topic_history' ? {kind:q.kind,rows:[row],sources:[{...evidence,topicId:'library'}]} :
+      {kind:q.kind,rows:[],sources:[]},
+    readPages:async (leads,opts) => {assert.deepEqual(leads,[{url,title:''}]);assert.ok(opts.signal);return [article];},
+    outputs:[[search,message('Some results')],[message('The city opened its library that evening. [R2]')]]});
+  const answer = await request;
+  assert.deepEqual(JSON.parse(calls[0].input[0].content),{topic:'Library',localDate:'December 6, 2026',query:'Library December 6, 2026'});
+  assert.doesNotMatch(JSON.stringify(calls[0].input),/older interview/);
+  assert.equal(calls[0].max_tool_calls,1);
+  assert.equal(calls[1].max_tool_calls,3);
+  assert.equal(calls[1].tool_choice,'auto');
+  assert.deepEqual(JSON.parse(calls[1].input.at(-1).content).readArticles,[{...article,cite:'[R2]'}]);
+  assert.equal(answer.partial,undefined);
+  assert.match(answer.answer,/ranked #1/);
+  assert.match(answer.answer,/opened its library that evening\. \[2\]/);
+  assert.deepEqual(answer.sources[1],{title:article.title,url});
 });
