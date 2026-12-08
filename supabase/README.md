@@ -86,6 +86,8 @@ Apply the database migrations, deploy those Edge functions, and enable Actions i
 
 The worker searches in both directions within 24 hours on either side of publication. Google’s related wording and publisher summaries are included where available. It reviews the original wording and verifies that each quoted phrase occurs in the input text. Only the separate X post lookup can request example posts.
 
+For a manual run focused on one publication day, set `from_at`, `to_at`, and a short `expires_at` in the private `radar_internal.match_manual_window` table before starting the workflow. Use Eastern midnight boundaries for the date displayed on the site. Candidate searches and reviews use that window until it expires. Clear the row when the run finishes to restore the regular queue immediately.
+
 Use the following query to see progress. A nonzero pending count is normal while the first batch of saved news and trends is being processed.
 
 ```sql

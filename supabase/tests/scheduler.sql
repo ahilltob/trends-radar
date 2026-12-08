@@ -70,6 +70,7 @@ rollback;
 \ir match-grants.sql
 \ir match-runner.sql
 \ir match-directions.sql
+\ir match-manual-window.sql
 \ir ask-budget.sql
 \ir ask-evidence.sql
 \ir ask-verified-cache.sql
