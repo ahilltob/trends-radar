@@ -114,9 +114,9 @@ For a public archive of Google's RSS snapshots, set the GitHub Actions repositor
 
 Heat follows the topic’s position in the most recent successful list at or before the replay clock. Red means first in the feed, and lower positions move toward blue. Every source uses the same rank scale. A successful poll that omits the topic clears the heat for that place. A failed poll retains the last known position and its observation time.
 
-**First seen in this feed** records the earliest sighting even after a topic drops out. A timeline bar starts at the exact time of the first new sighting it contains. Select a bar to jump to that instant. Taller bars mean more feeds first listed the topic during that interval. Places can also change colour between bars as their ranks change. Scroll over the map to zoom while keeping the story and clock in place. All times are Eastern.
+Replay opens on the topic’s earliest saved sighting and shows up to 15 minutes before it on the timeline. Each bar counts the distinct visible feeds that listed the topic in a successful check during that interval. A feed can appear in later bars for as long as its checks keep listing the topic, or when it returns. Select a bar to jump to its first recorded listing. **First seen in this feed** shows the earliest sighting for each place. All times are Eastern.
 
-Google and X topic names are matched conservatively, including case, spacing and CamelCase hashtag variants.
+Google and X share a replay for topic names that differ only in case, spacing or hashtag formatting. **Related Google searches** shows nearby Google sightings with longer labels that include the X topic. Select a search to see its recorded Google rank in the named feed at the time shown.
 
 ## Comparing news and trends
 

@@ -16,3 +16,13 @@ export function indexReport(data) {
     locations:new Map(data.locations.map(location => [location.id, location]))
   };
 }
+
+export function firstReplaySighting(rows, locations, {source='both', country='all', kinds=null}={}) {
+  const first = rows?.find(row => {
+    const place = locations.get(row.locationId);
+    return place && (source==='both' || row.source===source) &&
+      (country==='all' || place.country===country) && (!kinds || kinds.includes(place.kind));
+  });
+  // Empty layers can still be compared against the topic's recorded timeline.
+  return first?.at ?? rows?.[0]?.at;
+}

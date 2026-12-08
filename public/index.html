@@ -75,10 +75,10 @@
       <section class="card timeline-card" aria-labelledby="timeline-heading">
         <div class="timeline-head"><h2 id="timeline-heading"><span class="heading-icon" data-icon="clock"></span>Replay timeline</h2><span class="timeline-date"><span data-icon="calendar" data-size="15"></span><span id="date"></span></span></div>
         <div class="timeline-player"><button class="play-btn" id="play"><span data-icon="play" data-size="15"></span><span>Play</span></button><output id="time" for="scrubber"></output>
-          <div class="scrub-area"><div id="news-track" role="group" aria-label="Headline publication times" hidden></div><div id="histogram" class="histogram" role="group" aria-label="First sightings by time"></div><input type="range" id="scrubber" min="0" max="40" step="any" value="20" aria-label="Replay time" aria-describedby="timeline-hint"><div id="time-ticks" aria-hidden="true"></div></div>
+          <div class="scrub-area"><div id="news-track" role="group" aria-label="Headline publication times" hidden></div><div id="histogram" class="histogram" role="group" aria-label="Feeds listing the topic in saved checks by time"></div><input type="range" id="scrubber" min="0" max="40" step="any" value="20" aria-label="Replay time" aria-describedby="timeline-hint"><div id="time-ticks" aria-hidden="true"></div></div>
           <button class="speed" id="speed" aria-label="Change playback speed">1×</button>
         </div>
-        <p id="timeline-hint">Each bar starts at a new feed sighting. Select a bar to jump there.</p>
+        <p id="timeline-hint">Bar height counts feeds that listed this topic at least once in the interval. Select a bar to jump to its first recorded listing.</p>
         <div id="news-context" hidden></div>
       </section>
       </div>
@@ -86,7 +86,9 @@
       <section class="card story-card" aria-labelledby="story-heading">
         <div class="card-head"><h2 id="story-heading">Story library <span class="count-badge" id="story-count">5</span></h2><button class="icon-btn" id="story-search-btn" aria-label="Search stories" title="Search stories"><span data-icon="search"></span></button></div>
         <div class="story-search" id="story-search-box" hidden><input id="story-search" type="search" placeholder="Search stories…" aria-label="Search stories by name"></div>
-        <div id="feature-wrap"></div><div id="story-list" class="story-list"></div>
+        <div id="feature-wrap"></div>
+        <div id="related-google" hidden></div>
+        <div id="story-list" class="story-list"></div>
       </section>
       <section class="card observations-card" aria-labelledby="obs-heading"><div class="card-head obs-head"><h2 id="obs-heading"><span class="heading-icon" data-icon="activity"></span>First seen in this feed</h2><button class="text-btn" id="show-all">View all</button></div><div id="sightings"></div></section>
       </div>

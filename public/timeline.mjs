@@ -7,22 +7,45 @@ export function headlineReplayRange(feedStart, feedEnd, publication) {
     : {start:feedStart, end:feedEnd};
 }
 
-// Group crowded sightings for the chart, but anchor each bar at its first
-// real timestamp. A sighting at the very end has its own right-edge marker.
-export function timelineBars(rows, start, end) {
+// Keep a short lead-in on the axis, and open on the first frame with a sighting.
+// An explicitly selected headline has its own timestamp, even outside the feeds.
+export function topicReplayWindow(feedStart, feedEnd, firstSighting, publication) {
+  const hasSighting = Number.isFinite(firstSighting);
+  const topicStart = hasSighting ? Math.max(feedStart, firstSighting - stepMs) : feedStart;
+  const {start, end} = headlineReplayRange(topicStart, feedEnd, publication);
+  const publishedAt = Date.parse(publication);
+  const cursor = Number.isFinite(publishedAt) ? publishedAt : hasSighting ? firstSighting : end;
+  return {start, end, cursor};
+}
+
+// A feed contributes once in each interval where a successful poll listed
+// the topic. Do not project its previous rank through an outage or omission.
+export function timelineBars(rows, start, end, history, visibleIds) {
   const span = Math.max(1, end - start);
   const width = stepMs * Math.max(1, Math.ceil(span / (46 * stepMs)));
   const bins = new Map();
-  for (const row of rows) {
-    const at = row.at ?? Date.parse(row.time);
-    if (at < start || at > end) continue;
-    const i = at === end ? Math.ceil((end - start) / width) : Math.floor((at - start) / width);
-    if (!bins.has(i)) bins.set(i, { at, until: Math.min(start + (i+1)*width, end), count: 0 });
+  function listed(id, at) {
+    if (!id || !Number.isFinite(at) || at < start || at > end) return;
+    const i = Math.floor((at - start) / width);
+    if (!bins.has(i)) bins.set(i, { at, lastAt: at, until: Math.min(start + (i+1)*width, end), feeds: new Set() });
     const bar = bins.get(i);
     bar.at = Math.min(bar.at, at);
-    bar.count++;
+    bar.lastAt = Math.max(bar.lastAt, at);
+    bar.feeds.add(id);
   }
-  return Array.from(bins.values()).sort((a,b) => a.at-b.at);
+  // The first-sighting records are available even while the journal loads.
+  for (const row of rows) {
+    if (!visibleIds || visibleIds.has(row.locationId)) listed(row.locationId, row.at ?? Date.parse(row.time));
+  }
+  if (history) {
+    for (const id of visibleIds ?? history.keys()) {
+      for (const poll of history.get(id) || []) {
+        if (poll.rank != null && !poll.failedAt) listed(id, poll.at);
+      }
+    }
+  }
+  return Array.from(bins.values(), ({at,lastAt,until,feeds}) => ({at,lastAt,until,count:feeds.size}))
+    .sort((a,b) => a.at-b.at);
 }
 
 // All sources share a clock. Visit real rank changes between quarter-hours,

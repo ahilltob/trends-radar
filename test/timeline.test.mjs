@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, headlineReplayRange } from '../public/timeline.mjs';
-import { rankAt } from '../public/rank-history.mjs';
+import { indexRankHistory, rankAt } from '../public/rank-history.mjs';
 
 test('opening a headline extends only the display range and keeps the exact publication and observation times', () => {
   const start=Date.parse('2026-12-05T08:45:00Z');
@@ -10,7 +10,7 @@ test('opening a headline extends only the display range and keeps the exact publ
   const seen=Date.parse('2026-12-05T08:59:01.238Z');
   const range=headlineReplayRange(start,end,before);
   assert.deepEqual(range,{start:Date.parse(before),end});
-  assert.equal(timelineBars([{at:seen}],range.start,range.end)[0].at,seen);
+  assert.equal(timelineBars([{at:seen,locationId:'CA'}],range.start,range.end)[0].at,seen);
   assert.equal(rankAt([{at:seen,rank:1}],range.start),null);
   const later='2026-12-06T11:22:33.012Z';
   assert.deepEqual(headlineReplayRange(start,end,later),{start,end:Date.parse(later)});
@@ -23,12 +23,12 @@ test('a bar starts exactly at its first saved sighting, including a delayed poll
   const start = Date.UTC(2026, 11, 5, 16);
   const delayed = start + stepMs + 4123;
   const end = start + 2*stepMs + 101;
-  const rows = [{at:end}, {at:delayed+700}, {at:start}, {at:delayed}, {at:delayed+50}];
+  const rows = [end,delayed+700,start,delayed,delayed+50].map((at, i) => ({at,locationId:'feed-'+i}));
   const bars = timelineBars(rows, start, end);
   assert.deepEqual(bars, [
-    {at:start, until:start+stepMs, count:1},
-    {at:delayed, until:start+2*stepMs, count:3},
-    {at:end, until:end, count:1},
+    {at:start, lastAt:start, until:start+stepMs, count:1},
+    {at:delayed, lastAt:delayed+700, until:start+2*stepMs, count:3},
+    {at:end, lastAt:end, until:end, count:1},
   ]);
   const snapshots = [{at:delayed, rank:10, total:50}];
   assert.equal(rankAt(snapshots, bars[1].at-1), null);
@@ -59,8 +59,26 @@ test('source filters keep shared rank stops and a partial last interval keeps it
     ['x-toronto',[{at:3*stepMs+8800,rank:5},{at:end,rank:null}]]]);
   const google=[{at:stepMs+500}], x=[{at:3*stepMs+8800}];
   assert.deepEqual(replayStops(history,google),replayStops(history,x));
-  assert.deepEqual(timelineBars([{at:end-2000},{at:end}], start,end),[
-    {at:end-2000,until:end,count:1}, {at:end,until:end,count:1}]);
-  assert.deepEqual(timelineBars([{at:end}],end,end),[{at:end,until:end,count:1}]);
+  assert.deepEqual(timelineBars([{at:end-2000,locationId:'CA'},{at:end,locationId:'x-ca'}], start,end),[
+    {at:end-2000,lastAt:end,until:end,count:2}]);
+  assert.deepEqual(timelineBars([{at:end,locationId:'CA'}],end,end),[{at:end,lastAt:end,until:end,count:1}]);
   assert.deepEqual(timelineBars([],0,0),[]);
+});
+
+test('bars count distinct filtered feeds in successful polls, including repeated listings and returns', () => {
+  const start = Date.parse('2026-12-08T00:00:00Z');
+  const at = minute => start + minute*60_000;
+  const poll = (minute,rank,error=false) => ({time:new Date(at(minute)).toISOString(),rank,total:20,error});
+  const firstRows = [{at:at(1),locationId:'CA'},{at:at(2),locationId:'x-ca'}];
+  const history = indexRankHistory([
+    {locationId:'CA',snapshots:[poll(1,3),poll(4,2),poll(16,3),poll(31,3,true),poll(46,null),poll(65,4)]},
+    {locationId:'x-ca',snapshots:[poll(2,1),poll(17,null),poll(34,null,true)]}
+  ]);
+  const bars = (index,ids) => timelineBars(firstRows, start, at(75), index, ids)
+    .map(({at,lastAt,count}) => [at,lastAt,count]);
+  assert.deepEqual(bars(undefined),[[at(1),at(2),2]]);
+  assert.deepEqual(bars(history),[[at(1),at(4),2],[at(16),at(16),1],[at(65),at(65),1]]);
+  assert.deepEqual(bars(history,new Set(['CA'])),[[at(1),at(4),1],[at(16),at(16),1],[at(65),at(65),1]]);
+  assert.deepEqual(bars(history,new Set(['x-ca'])),[[at(2),at(2),1]]);
+  assert.deepEqual(bars(history,new Set(['US'])),[]);
 });

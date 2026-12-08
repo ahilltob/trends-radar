@@ -3,8 +3,9 @@ import { SAMPLE, samplePostsForPlace, sampleRankHistory } from './sample.mjs';
 import { mountLive } from './live.mjs';
 import { renderMap, zoomMap, resetMap, focusMap } from './map.mjs';
 import { indexRankHistory, loadRankHistory, rankAt } from './rank-history.mjs';
-import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, headlineReplayRange } from './timeline.mjs';
-import { indexReport } from './replay-index.mjs';
+import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, topicReplayWindow } from './timeline.mjs';
+import { indexReport, firstReplaySighting } from './replay-index.mjs';
+import { relatedGoogleTopics } from './related-google.mjs';
 import { unpackLiveReport } from './observation-wire.mjs';
 import { mountNews, headlineExpiry } from './news.mjs';
 import { mountAsk } from './ask-ui.mjs';
@@ -47,13 +48,21 @@ let news;
 let ask;
 let pinnedHeadline = null, pinExpires = Infinity;
 let feedStart = state.start, feedEnd = state.end;
+let replayScope = {};
 function pinHeadline(article) {
   pinnedHeadline = article;
   pinExpires = article ? headlineExpiry(article) : Infinity;
-  const range = headlineReplayRange(feedStart, feedEnd, article?.publishedAt);
+  const firstSighting = firstReplaySighting(reportIndex.byTopic.get(state.topicId), locationIndex, replayScope);
+  const range = topicReplayWindow(feedStart, feedEnd, firstSighting, article?.publishedAt);
   state.start = range.start;
   state.end = range.end;
   state.now = Math.max(state.start, Math.min(state.end, state.now));
+  return range;
+}
+function openTopicWindow(topicId, article=null) {
+  state.topicId = topicId;
+  replayScope = {source:state.source, country:state.country, kinds:levelKinds[state.level]};
+  state.now = pinHeadline(article).cursor;
 }
 function updateNews() {
   if (pinnedHeadline && pinExpires <= Date.now()) pinHeadline(null);
@@ -215,6 +224,7 @@ function renderFeedSelect() {
     '<option value="'+esc(loc.id)+'">'+esc(loc.name)+' · '+esc(kindNames[loc.kind])+' · '+esc(sourceTitle[loc.source])+'</option>').join('');
 }
 let featuredTopic, listTopics, listSelectedId, listSearch, storyMatches = [], visibleStories = 0;
+let relatedIndex, relatedScope, featuredTitle;
 const storyPageSize = 40;
 function appendStoryPage() {
   const list = $('story-list');
@@ -240,14 +250,29 @@ function syncPostsButton() {
 }
 function renderStories() {
   const topic=activeTopic();
-  $('mobile-topic').textContent=topic?.title || '';
+  const googleRow=state.source==='google' && reportIndex.byTopic.get(state.topicId)?.find(row=>
+    row.source==='google' && (state.country==='all' || locationIndex.get(row.locationId)?.country===state.country));
+  const title=googleRow?.title || topic?.title || '';
+  $('mobile-topic').textContent=title;
   $('story-count').textContent=state.data.topics.length;
-  if (featuredTopic !== topic && topic) {
+  if ((featuredTopic !== topic || featuredTitle !== title) && topic) {
     const image=topic.image?'<img src="'+esc(asset(topic.image))+'" alt="">':'';
     const extra=topic.category || 'Collected trend';
-    $('feature-wrap').innerHTML='<div class="featured">'+image+'<span class="selected-label">'+icon('check',11)+'Selected story</span><div><h3>'+esc(topic.title)+'</h3><p>'+esc(extra)+'</p></div></div><button type="button" class="ask-story" data-ask-story>'+icon('message',14)+'Why is this trending?</button>';
+    $('feature-wrap').innerHTML='<div class="featured">'+image+'<span class="selected-label">'+icon('check',11)+'Selected story</span><div><h3>'+esc(title)+'</h3><p>'+esc(extra)+'</p></div></div><button type="button" class="ask-story" data-ask-story>'+icon('message',14)+'Why is this trending?</button>';
   } else if (!topic && !$('feature-wrap').querySelector('.empty')) $('feature-wrap').innerHTML='<p class="empty">Stories appear here after a feed is collected.</p>';
   featuredTopic = topic;
+  featuredTitle = title;
+  const preferredCountry=state.country==='all' ? liveController?.selectedPlace()?.country : state.country;
+  const scope=[state.topicId,state.country,preferredCountry].join('|');
+  if (relatedIndex!==reportIndex || relatedScope!==scope) {
+    relatedIndex=reportIndex;
+    relatedScope=scope;
+    const links=relatedGoogleTopics(reportIndex,state.topicId,{country:state.country,preferredCountry});
+    const box=$('related-google');
+    box.hidden=!links.length;
+    box.innerHTML=links.length ? '<h3>Related Google searches</h3>'+links.map(({title,topicId,first,place})=>
+      '<button type="button" class="story-row" data-google-topic="'+esc(topicId)+'" data-feed="'+esc(place.id)+'" data-at="'+first.at+'"><span><b>'+esc(title)+'</b><small>First seen in '+esc(place.name)+' · '+esc(shortDate.format(first.at))+', '+esc(formatTime(first.at))+' ET</small></span>'+icon('right',16)+'</button>').join('') : '';
+  }
   syncPostsButton();
   if (listTopics === state.data.topics && listSelectedId === state.topicId && listSearch === state.search) return;
   listTopics=state.data.topics; listSelectedId=state.topicId; listSearch=state.search;
@@ -264,18 +289,26 @@ function renderTimeline() {
   const span = Math.max(1, end - start);
   const boundsChanged = start !== timeline.start || end !== timeline.end;
   const rowsChanged = replayRows !== timeline.rows;
-  if (boundsChanged || rowsChanged) {
-    timeline.bars = timelineBars(replayRows, start, end);
+  const index = currentHistory?.index;
+  const historyComplete = index && currentHistory.through >= Math.min(end, feedEnd);
+  const hint = historyComplete ? 'Bar height counts feeds that listed this topic at least once in the interval. Select a bar to jump to its first recorded listing.'
+    : currentHistory?.error ? 'Some saved checks could not be loaded. The bars show the listings available.'
+    : currentHistory ? 'Loading saved checks. The bars show the listings available so far.' : 'No saved listings.';
+  if ($('timeline-hint').textContent !== hint) $('timeline-hint').textContent = hint;
+  if (boundsChanged || rowsChanged || timeline.index !== index) {
+    timeline.bars = timelineBars(replayRows, start, end, index, placeIds);
     const max = Math.max(1, ...timeline.bars.map(bar => bar.count));
     $('histogram').innerHTML = timeline.bars.map(bar => {
-      const style = 'left:' + (bar.at-start)/span*100 + '%;--width:' + (bar.until-bar.at)/span*100 + '%;--height:' + Math.round(30+70*bar.count/max) + '%';
-      const label = bar.count + (bar.count===1?' first sighting':' first sightings') + ', jump to ' + formatDate(bar.at) + ' ' + replayTime(bar.at) + ' ET';
+      const style = 'left:' + (bar.at-start)/span*100 + '%;--width:' + (bar.until-bar.at)/span*100 + '%;--height:' + bar.count/max*100 + '%';
+      const first = formatDate(bar.at) + ' ' + replayTime(bar.at);
+      const last = formatDate(bar.at)===formatDate(bar.lastAt) ? replayTime(bar.lastAt) : formatDate(bar.lastAt)+' '+replayTime(bar.lastAt);
+      const when = bar.at===bar.lastAt ? 'at '+first : 'from '+first+' to '+last;
+      const label = bar.count + (bar.count===1?' feed listed':' feeds listed')+' this topic in saved checks '+when+' ET. Jump to the first check.';
       return '<button type="button" style="'+style+'" data-at="'+bar.at+'" aria-label="'+esc(label)+'" title="'+esc(label)+'"><i></i></button>';
     }).join('');
     timeline.nodes = [...$('histogram').children];
     timeline.lastPaint = -Infinity;
   }
-  const index = currentHistory?.index;
   if (rowsChanged || timeline.index !== index || timeline.publicationTimes !== publicationTimes) {
     timeline.stops = replayStops(index, replayRows);
     if (publicationTimes.length) timeline.stops=[...new Set([...timeline.stops,...publicationTimes])].sort((a,b)=>a-b);
@@ -427,16 +460,12 @@ function setView(view) {
   render();
   window.scrollTo({top:0,behavior:'instant'});
 }
-function replayTopic(topicId, article=null) {
+function replayTopic(topicId, article=null, {source='both',country='all'}={}) {
   if(!reportIndex.topics.has(topicId))return;
   pause();
-  pinHeadline(article);
-  state.source='both';state.topicId=topicId;state.country='all';state.level='all';state.selectedId=null;
+  state.source=source;state.country=country;state.level='all';state.selectedId=null;
+  openTopicWindow(topicId,article);
   state.search='';$('story-search').value='';
-  const first=reportIndex.byTopic.get(topicId)?.[0];
-  const publicationTime=Date.parse(article?.publishedAt);
-  if(Number.isFinite(publicationTime))state.now=publicationTime;
-  else if(first)state.now=Date.parse(first.time);
   setView('replay');
   resetMap($('map'));
   if(article)$('timeline-heading').closest('section').scrollIntoView({block:'nearest',behavior:'instant'});
@@ -513,21 +542,25 @@ function applyLive(data,initial){
   const max=Math.max(min,lastAttempt,rows.at(-1)?.at || 0);
   rankRevision=data.revision ?? String(max);
   feedStart=Math.floor(min/stepMs)*stepMs; feedEnd=max;
-  pinHeadline(pinnedHeadline);
-  state.now=initial||firstBatch?state.end:Math.max(state.start,Math.min(state.end,state.now));state.data=data;
-  if(!reportIndex.topics.has(state.topicId)){pinHeadline(null);state.topicId=data.topics[0]?.id || null;}
+  const topicChanged = !reportIndex.topics.has(state.topicId);
+  if(topicChanged) state.topicId=data.topics[0]?.id || null;
+  const range=pinHeadline(topicChanged ? null : pinnedHeadline);
+  if(initial || firstBatch || topicChanged) state.now=state.view==='replay' ? range.cursor : state.end;
+  state.data=data;
 }
 function selectDataset(data) {
   pause();
   if (state.data.mode !== data.mode) ask?.reset();
   pinHeadline(null);
   currentHistory=null;
+  replayScope={};
+  state.source='both';state.selectedId=null;state.country='all';state.level='all';state.search='';
   if(data.mode==='live')applyLive(data,true);
   else{
     state.data=SAMPLE;useIndex(sampleIndex);feedStart=Date.parse(SAMPLE.start);
-    feedEnd=Date.parse(SAMPLE.end);pinHeadline(null);state.now=Date.parse(SAMPLE.initialTime);state.topicId='aurora';
+    feedEnd=Date.parse(SAMPLE.end);openTopicWindow('aurora');
+    if(state.view!=='replay')state.now=Date.parse(SAMPLE.initialTime);
   }
-  state.source='both';state.selectedId=null;state.country='all';state.level='all';state.search='';
   $('story-search').value='';
   resetMap($('map'));render();
 }
@@ -576,7 +609,10 @@ async function setMode(mode,automatic=false){
 stampIcons();
 $('geo-menu').insertAdjacentHTML('beforeend','<div class="menu-heading">Location</div><select class="feed-select" id="feed-jump" aria-label="Find a feed"></select>');
 $('nav-live').onclick=()=>setView('live');
-$('nav-replay').onclick=()=>setView('replay');
+$('nav-replay').onclick=()=>{
+  if(state.view!=='replay')openTopicWindow(state.topicId,pinnedHeadline);
+  setView('replay');
+};
 $('nav-news').onclick=()=>setView('news');
 $('status-btn').onclick=showStatus;$('help-btn').onclick=showGuide;$('show-all').onclick=allSightings;
 $('close-dialog').onclick=closeDialog;$('dialog').addEventListener('close',()=>dialogVersion++);
@@ -625,6 +661,15 @@ $('histogram').onclick=e=>{
 };
 $('story-search-btn').onclick=()=>{const box=$('story-search-box');box.hidden=!box.hidden;if(!box.hidden)$('story-search').focus();else{state.search='';$('story-search').value='';renderStories();}};
 $('story-search').oninput=e=>{state.search=e.target.value.trim();renderStories();};
+$('related-google').onclick=e=>{
+  const button=e.target.closest('[data-google-topic]');
+  if(!button) return;
+  const feed=locationIndex.get(button.dataset.feed);
+  if(!feed) return;
+  replayTopic(button.dataset.googleTopic,null,{source:'google',country:feed.country});
+  seekReplay(Number(button.dataset.at));
+  selectPlace(feed.id,true);
+};
 $('story-list').onclick=e=>{
   if(e.target.closest('[data-more-stories]')){
     const oldCount=visibleStories;
@@ -634,8 +679,8 @@ $('story-list').onclick=e=>{
   }
   const b=e.target.closest('[data-topic]');
   if(b){
-    pinHeadline(null);
-    state.topicId=b.dataset.topic;state.selectedId=null;state.search='';$('story-search').value='';
+    openTopicWindow(b.dataset.topic);
+    state.selectedId=null;state.search='';$('story-search').value='';
     render();
     if(state.playing)startClock();
   }
