@@ -19,6 +19,12 @@ const historical = /\b(?:last (?:month|season|year|decade)|(?:weeks?|months?|yea
 const upcoming = /\b(?:upcoming|scheduled|set (?:to|for)|will|tomorrow|later (?:today|tonight)|next (?:week|month|year)|expected to|plan(?:s|ned)? to|ahead of (?:the )?(?:start|opening|kickoff|visit|hearing|meeting))\b/iu;
 const announcement = /\b(?:announc(?:e[ds]?|ing)|unveil(?:ed|s)?|confirm(?:ed|s)?|schedul(?:ed|ing))\b/iu;
 const finished = /\b(?:won|defeated|beat|ended|finished|concluded|completed|overturned|final score|final result)\b/iu;
+// Finishing a phase does not finish the event containing it. Keep other
+// clauses: a report can describe the first reading AND the final vote.
+const phase = '(?:(?:(?:first|second|third|opening|initial|preliminary) (?:\\p{L}+ )?(?:reading|vote|round|session|stage|phase|period|quarter|half))|half|quarter)';
+const phaseEnd = new RegExp('\\b(?:ended|finished|completed|concluded|won) (?:the |its |their |an? )?'+phase+
+  '\\b|\\b'+phase+' (?:has |had |was |is )?(?:ended|finished|completed|concluded)\\b','giu');
+const isFinal = text=>finished.test(text.replace(phaseEnd,' '));
 const ongoing = /\b(?:underway|ongoing|in progress|in session|at halftime|is live|are live)|\b(?:is|are|was|were)\s+(?:now |currently )?(?!trending\b|drawing\b|attracting\b|gaining\b)(?:[\p{L}]+ing)\b/iu;
 const eventAction = /\b(?:began|begins?|started|kicked off|broke out|went on strike|issued|launched|released|opened|closed|shut|passed|approved|signed|resigned|voted|elected|halted|stopped|reopened|introduced|ruled|published|cancelled|canceled|suspended|appeared|sent|met|took effect|took place)\b/iu;
 const monthPattern = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d)\b)?/giu;
@@ -61,20 +67,22 @@ export const previewTitle = /\b(?:how to (?:watch|attend|join|register|listen|fo
 const forecast = /\b(?:predict\w*|projected|forecast|would|could|odds|if|expects? to)\b/iu;
 function liveMilestone(passage, page) {
   if (previewTitle.test(page.title || '') || upcoming.test(passage) || forecast.test(passage) ||
-      historical.test(passage) || finished.test(passage)) return false;
+      historical.test(passage) || isFinal(passage)) return false;
   // A reported intermediate measurement is different from a final result or
   // a prediction. Other procedural steps need the context of live coverage.
   if (/\b(?:leads?|trails?|ahead)\b[^.!?]{0,55}\b\d{1,3}\s*[-–:]\s*\d{1,3}\b/iu.test(passage) ||
-      /\b(?:at the end of|entering|through|during) the (?:first|second|third|opening) (?:quarter|period|round|stage)\b/iu.test(passage)) return true;
+      /\b(?:at|into) halftime\b|\b(?:at the end of|entering|through|during) the (?:first|second|third|opening) (?:quarter|period|round|stage)\b/iu.test(passage)) return true;
   return /\b(?:live|underway|in progress|in session)\b/iu.test((page.title || '')+' '+passage) &&
     /\b(?:has|have|just)\s+(?:just\s+)?\p{L}+(?:ed|ted|en)\b/iu.test(passage) &&
     /\b(?:first|second|initial|opening|next)\s+(?:\p{L}+\s+)?\p{L}+/iu.test(passage);
 }
 const statusSentences = new Intl.Segmenter('en',{granularity:'sentence'});
+const compact = text=>String(text).normalize('NFKC').replace(/\s+/gu,' ').trim();
 function statusPassage(page, quote) {
-  const body = normalize(page.excerpt).replace(/\s+/gu,' ').trim();
-  const passage = normalize(quote).replace(/\s+/gu,' ').trim();
-  const start = body.indexOf(passage);
+  const body = compact(page.excerpt), passage = compact(quote);
+  // Sentence boundaries depend on case; lowercasing a live dispatch before
+  // segmentation can merge distant outcomes into the cited observation.
+  const start = body.toLowerCase().indexOf(passage.toLowerCase());
   if (start<0) return passage;
   const pieces = [...statusSentences.segment(body)];
   const end = start+passage.length;
@@ -85,12 +93,27 @@ function statusPassage(page, quote) {
   return nearby.map(part=>part.segment.trim()).join(' ');
 }
 
+function linkedContext(page,quotes) {
+  const pieces=[...statusSentences.segment(compact(page.excerpt))].map(item=>item.segment.trim());
+  const cited=new Set();
+  for (const quote of quotes) {
+    const passage=normalize(compact(quote));
+    const i=pieces.findIndex(s=>normalize(s).includes(passage));
+    if (i>=0) cited.add(i);
+  }
+  const neighbors=[];
+  for (const i of cited) {
+    if (i>0 && (cited.has(i-2) || /^(?:they|he|she|it|that|this|their|its|his|her)\b/iu.test(pieces[i]))) neighbors.push(pieces[i-1]);
+  }
+  return [...quotes,...neighbors].join(' ');
+}
+
 // A preview cannot establish live action or a result even if the quote
 // starts halfway through the preview and an X News lead repeats the claim.
 export function contradictsEventStatus(claim, articles, scope) {
   const statement = claim?.statement || '';
   const live = ongoing.test(statement);
-  const result = finished.test(statement);
+  const result = isFinal(statement);
   if ((!live && !result && !started.test(statement) && !occurred.test(statement)) || upcoming.test(statement)) return false;
   const observed = Date.parse(scope.observedAt);
   if (!Number.isFinite(observed)) return false;
@@ -106,7 +129,7 @@ export function contradictsEventStatus(claim, articles, scope) {
     const age = observed-Date.parse(page.publishedAt);
     const stale = live && age>(/^\d{4}-\d{2}-\d{2}$/u.test(page.publishedAt) ? 48 : 4)*hour;
     const inProgress = ongoing.test(passage) || liveMilestone(passage,page);
-    const final = finished.test(passage);
+    const final = isFinal(passage);
     const happened = started.test(passage) || occurred.test(passage);
     const preview = upcoming.test(passage) || forecast.test(passage) || futureClock(passage,observed,false) || hasDistantDate(passage,latestDay,true) ||
       (previewTitle.test(page.title || '') && !final && !happened);
@@ -137,23 +160,28 @@ export function supportsCurrentEvent(claim, articles, scope) {
     if (!page || !quote || !normalize(page.excerpt).includes(normalize(quote))) return false;
     passages.set(page,[...(passages.get(page) || []),quote]);
   }
+  const measures = (statement.match(/(?<![\d-])\b\d{1,3}[-–]\d{1,3}\b(?![\d-])/gu) || [])
+    .map(value=>value.replace(/–/gu,'-'));
+  const measured = quotes=>measures.every(value=>quotes.some(quote=>quote.replace(/–/gu,'-').includes(value)));
+  if (!measured([...passages.values()].flat())) return false;
   for (const [page,quotes] of passages) {
     const quote = quotes.join(' ');
-    if (!relevant(quote) || historical.test(quote)) continue;
+    const context = linkedContext(page,quotes);
+    if (!relevant(context) || historical.test(quote)) continue;
     const published = Date.parse(page.publishedAt);
     const dateOnly = /^\d{4}-\d{2}-\d{2}$/u.test(page.publishedAt);
     const age = dateOnly ? Date.parse(localDay)-published : observed-published;
     if (!Number.isFinite(age) || age<0 || age>36*hour) continue;
     const isAnnouncement = announcement.test(quote) && announcement.test(statement);
     const isOngoing = ongoing.test(statement);
-    const milestone = liveMilestone(statusPassage(page,quote),page);
-    if (isOngoing && (!(ongoing.test(quote) || milestone) || forecast.test(quote) || upcoming.test(quote) || finished.test(quote) ||
+    const milestone = quotes.some(ref=>liveMilestone(statusPassage(page,ref),page));
+    if (isOngoing && (!(ongoing.test(quote) || milestone) || forecast.test(quote) || upcoming.test(quote) || isFinal(quote) ||
       dateOnly || age>4*hour || futureClock(quote,observed))) continue;
-    if (finished.test(statement) && !finished.test(quote)) continue;
+    if (isFinal(statement) && !isFinal(quote)) continue;
     if ((upcoming.test(quote) && !upcoming.test(statement) && !isAnnouncement) ||
         (!isAnnouncement && hasDistantDate(quote,localDay))) continue;
-    if (!(ongoing.test(quote) || milestone || eventAction.test(quote) || occurred.test(quote) || announcement.test(quote) || finished.test(quote))) continue;
-    const inQuote = details(quote,excluded);
+    if (!(ongoing.test(quote) || milestone || eventAction.test(quote) || occurred.test(quote) || announcement.test(quote) || isFinal(quote))) continue;
+    const inQuote = details(context,excluded);
     if (milestone && isOngoing) {
       // A schedule can supply names or the venue missing from a short live
       // update. Require another identifying detail shared by both passages.
@@ -167,6 +195,7 @@ export function supportsCurrentEvent(claim, articles, scope) {
       }
     }
     const shared = [...claimDetails].filter(word=>inQuote.has(word));
+    if (milestone && isOngoing && shared.length>=3 && measures.length && measured(quotes)) return true;
     if (shared.length>=2 && shared.length*2>=claimDetails.size) return true;
   }
   return false;

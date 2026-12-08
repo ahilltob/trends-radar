@@ -106,3 +106,34 @@ test('a live hearing bulletin reporting its first vote can confirm the session h
   assert.equal(contradictsEventStatus(claim,pages,scope),false);
   assert.equal(supportsCurrentEvent(claim,pages,scope),true);
 });
+
+test('two live passages can identify a team through the sentence between them without importing a later outcome',()=>{
+  const score='Seattle held a 30-10 lead at halftime.';
+  const penalties='They had seven offsides penalties on defense.';
+  const page={title:'Halftime report',publishedAt,excerpt:[
+    score,'Seattle pressured the Cowboys throughout the opening half.',penalties,
+    'An injury ended the half. The third quarter will start shortly.'
+  ].join(' ')};
+  const claim={statement:'The Cowboys were playing Seattle, which led 30-10 at halftime as Dallas struggled with offsides penalties.',
+    support:[{sourceId:1,quote:score},{sourceId:1,quote:penalties}]};
+  const scope={topic:'Cowboys',observedAt,timeZone:'America/Toronto'};
+  assert.equal(contradictsEventStatus(claim,[page],scope),false);
+  assert.equal(supportsCurrentEvent(claim,[page],scope),true);
+  assert.equal(supportsCurrentEvent({...claim,statement:claim.statement.replace('30-10','30-20')},[page],scope),false);
+});
+
+test('a completed hearing phase supports activity, but an adjourned or future hearing cannot establish a live session',()=>{
+  const scope={topic:'Harbour Council',observedAt,timeZone:'America/Toronto'};
+  const claim={statement:'Harbour Council is in session and its first Riverside amendment passed 5-4.',
+    support:[]};
+  for (const [quote,allowed] of [
+    ['Harbour Council has completed the first Riverside vote, adopting the opening amendment 5-4.',true],
+    ['Harbour Council finished its hearing after adopting the Riverside amendment 5-4.',false],
+    ['Harbour Council will meet tomorrow to consider the first Riverside amendment.',false]
+  ]) {
+    const page={title:'Live chamber updates',excerpt:quote,publishedAt};
+    const backed={...claim,support:[{sourceId:1,quote}]};
+    assert.equal(contradictsEventStatus(backed,[page],scope),!allowed);
+    assert.equal(supportsCurrentEvent(backed,[page],scope),allowed);
+  }
+});
