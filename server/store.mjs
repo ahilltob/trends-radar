@@ -17,6 +17,14 @@ export function topicId(title) {
   return 'live-' + Buffer.from(canonical).toString('base64url');
 }
 
+export function rankedEntry(id, title, rank, row) {
+  const entry = {topicId:id, title, rank};
+  if (row.searchVolume != null) entry.searchVolume = row.searchVolume;
+  if (row.tweetCount != null) entry.tweetCount = row.tweetCount;
+  if (row.url) entry.url = row.url;
+  return entry;
+}
+
 export class RadarStore {
   constructor(directory, { trackRanks = true, trackGoogleContext = true } = {}) {
     this.directory = directory;
@@ -117,10 +125,7 @@ export class RadarStore {
       const title = row.title?.trim();
       if (!title) continue;
       const id = topicId(title);
-      const entry = { topicId: id, title, rank: index + 1 };
-      if (row.searchVolume != null) entry.searchVolume = row.searchVolume;
-      if (row.tweetCount != null) entry.tweetCount = row.tweetCount;
-      if (row.url) entry.url = row.url;
+      const entry = rankedEntry(id, title, index + 1, row);
       rows.push(entry);
       if (!this.topics.has(id)) this.topics.set(id, { id, title });
       if (rankedTopics) rankedTopics[index] = this.topics.get(id);

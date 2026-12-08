@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSupabaseStore, supabaseConfigured } from '../server/supabase.mjs';
 import { createRadarServer } from '../server/main.mjs';
+import { RadarStore } from '../server/store.mjs';
 
 const credentials = {SUPABASE_URL:'https://radar.example', SUPABASE_SECRET_KEY:'sb_secret_fixture'};
 const time = new Date().toISOString();
@@ -19,6 +20,47 @@ const reader = {
   SUPABASE_PUBLISHABLE_KEY:'sb_publishable_fixture',
   RADAR_READ_TOKEN:'r'.repeat(43)
 };
+
+test('the live checkpoint preserves archived sightings, alias ties, and health across a later failed poll', async () => {
+  const earlier = '2026-12-05T06:00:00Z', later = '2026-12-05T07:00:00Z';
+  const feed = (at, rows) => ({type:'feed',source:'google',locationId:'CA',time:at,rows});
+  const journal = [
+    feed(later,[{title:'#SnowStorm'}]),
+    feed(earlier,[{title:'Snow Storm',searchVolume:25},{title:'Archived only'}]),
+    feed(earlier,[{title:'#SnowStorm',searchVolume:10}]),
+    feed(later,[{title:'Current',url:'https://example.org/current'}]),
+    {type:'feed',source:'google',locationId:'CA',time:'2026-12-05T08:00:00Z',error:'Feed unavailable'}
+  ];
+  const dirs = {type:'directory',time:earlier,locations:[{id:'x-toronto',kind:'city'}]};
+  const cycle = {type:'cycle',source:'google',time:earlier,completedAt:earlier,state:'ready'};
+  const collecting = {type:'cycle',source:'google',time:later,state:'waiting'};
+  const snapshot = {through:100,
+    sightings:[
+      ['google','CA','#SnowStorm',earlier,3,1,{searchVolume:10},1,1],
+      ['google','CA','Snow Storm',earlier,2,1,{searchVolume:25},2,1],
+      ['google','CA','Archived only',earlier,2,2,{},2,2],
+      ['google','CA','Current',later,4,1,{url:'https://example.org/current'},4,1]
+    ],
+    feeds:[[4,journal[3]],[5,journal[4]]],directories:[[6,dirs]],cycles:[[7,cycle],[8,collecting]]
+  };
+  const expected = new RadarStore(undefined,{trackRanks:false});
+  for (const event of [...journal,dirs,cycle,collecting]) expected.apply(event);
+  const tail = feed('2026-12-05T09:00:00Z',[]);
+  const requests = [];
+  const store = createSupabaseStore(reader, async (url, options) => {
+    requests.push([url.pathname.split('/').at(-1), JSON.parse(options.body)]);
+    return Response.json(requests.length === 1 ? snapshot : {through:111,cursors:[],rows:[[111,tail]]});
+  }, {trackRanks:false,liveSnapshot:'live'});
+  await Promise.all([store.load(),store.load()]);
+  assert.deepEqual(store.report(),expected.report());
+  assert.deepEqual(store.cycles,expected.cycles);
+  assert.deepEqual(store.currentXLocations,expected.currentXLocations);
+  expected.apply(tail);
+  await store.refresh(true);
+  assert.deepEqual(store.report(),expected.report());
+  assert.deepEqual(requests,[['read_trends_radar_live_snapshot',{include_sightings:true}],
+    ['read_trends_radar_page',{after_seq:100,through_seq:null}]]);
+});
 
 test('scoped cloud reader can only call the paginated read RPC, even if another key is present', async () => {
   const cursors = [];

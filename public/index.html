@@ -27,10 +27,11 @@
       <div class="intro-actions">
       <button class="ask-launch" id="ask-launch" type="button" aria-haspopup="dialog"><span data-icon="message" data-size="16"></span>Ask Trends Radar</button>
       <div class="popwrap mode-wrap"><button class="mode-btn" id="mode-button" aria-expanded="false"><i></i><span id="mode-label">Sample data</span><span data-icon="down" data-size="15"></span></button>
-        <div class="popmenu mode-menu" id="mode-menu" hidden><div class="menu-heading">Data source</div><button data-mode="sample">Sample data <small>Fictional snapshots, available offline</small></button><button data-mode="live">Collected feeds <small>Latest snapshots from the local server</small></button></div>
+        <div class="popmenu mode-menu" id="mode-menu" hidden><div class="menu-heading">Data source</div><button data-mode="sample">Sample data <small>Fictional snapshots, available offline</small></button><button data-mode="live">Collected feeds <small>Latest saved Google and X snapshots</small></button></div>
       </div>
       </div>
     </div>
+    <p id="feed-notice" hidden><span id="feed-notice-text" role="status"></span> <button id="retry-feeds" class="text-btn" type="button" hidden>Retry collected feeds</button></p>
     <div id="live-view" aria-label="Live map and latest feeds"></div>
     <section id="news-view" aria-label="Daily news headlines" hidden>
       <div class="news-filters">

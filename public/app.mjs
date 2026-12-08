@@ -8,10 +8,12 @@ import { indexReport } from './replay-index.mjs';
 import { unpackLiveReport } from './observation-wire.mjs';
 import { mountNews, headlineExpiry } from './news.mjs';
 import { mountAsk } from './ask-ui.mjs';
+import { mountFeedNotice } from './feed-notice.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
 const offlineFile = location.protocol === 'file:' || Boolean(globalThis.TRENDS_RADAR_OFFLINE);
+const localSetup = offlineFile || ['localhost','127.0.0.1','[::1]'].includes(location.hostname);
 const esc = value => String(value ?? '').replace(/[&<>"']/g, ch => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const dateFmt = new Intl.DateTimeFormat('en-US', {timeZone:'America/Toronto',weekday:'short',month:'short',day:'numeric',year:'numeric'});
 const shortDate = new Intl.DateTimeFormat('en-US', {timeZone:'America/Toronto',month:'short',day:'numeric'});
@@ -110,7 +112,7 @@ function modal(title,html) {
 }
 function closeDialog() { dialogVersion++; if($('dialog').open) $('dialog').close(); }
 async function readJson(response) {
-  if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('The local collector is unavailable. Start the Node server from the project folder.');
+  if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('The feed service returned an unreadable response. Please try again.');
   const data=await response.json(); if(!response.ok) throw new Error(data.error || 'The request could not be completed.');
   return data;
 }
@@ -440,7 +442,7 @@ function replayTopic(topicId, article=null) {
 }
 const collectorInstructions='<p>In the project folder, copy <code>.env.example</code> to <code>.env</code>. Set <code>GOOGLE_LIVE_ENABLED=true</code> for Google. To authorize paid X reads, add your server-side <code>X_BEARER_TOKEN</code> and set <code>X_PAID_COLLECTION_ENABLED=true</code>. Restart the server with <code>node server/main.mjs</code>.</p>';
 function showStatusBody(status) {
-  const info=offlineFile?'This edition includes Live and Replay with bundled sample data. Run the local server for collected feeds.':'The local server records when each topic first appears in a feed. The sample replay stays available offline.';
+  const info=offlineFile?'This edition includes Live and Replay with bundled sample data. Run the local server for collected feeds.':'Each feed records when a topic was first seen.';
   let html='<p>'+info+'</p>';
   for(const [source,name,cadence] of [['google','Google Trends','Every 15 minutes'],['x','X Trends','Hourly']]){
     const detail=status?.[source];
@@ -453,10 +455,10 @@ function showStatusBody(status) {
     if(detail?.unconfirmedCities?.length)html+='<small>Unavailable in location list: '+esc(detail.unconfirmedCities.join(', '))+'</small>';
     html+='</div>';
   }
-  return html+'<details><summary>Local setup</summary>'+collectorInstructions+'</details>';
+  return localSetup ? html+'<details><summary>Local setup</summary>'+collectorInstructions+'</details>' : html;
 }
 async function showStatus() {
-  const version=modal('Feed status',offlineFile?showStatusBody(null):'<p>Checking the local collector…</p>');
+  const version=modal('Feed status',offlineFile?showStatusBody(null):'<p>Checking feed status…</p>');
   if(offlineFile)return;
   try{const status=await readApi('/api/status');if(dialogVersion===version)$('dialog-content').innerHTML=showStatusBody(status);}
   catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>'+showStatusBody(null);}
@@ -516,6 +518,7 @@ function selectDataset(data) {
   $('story-search').value='';
   resetMap($('map'));render();
 }
+const feedNotice = mountFeedNotice($('feed-notice'));
 function watchCollector(version){
   clearInterval(liveRefresh);
   let refreshing=false;
@@ -524,13 +527,14 @@ function watchCollector(version){
     refreshing=true;
     try {
       const latest=await readLiveReport();if(version!==modeVersion)return;
+      feedNotice.show();
       if (latest !== state.data) { applyLive(latest,false);render(); }
       else {
         if(state.view==='live') liveController?.updateStatus();
         else updateNews();
         $('footer-status').textContent='Collected data · Saved feed snapshots';
       }
-    }catch{if(version===modeVersion)$('footer-status').textContent='Collector unavailable · Showing saved snapshots';}
+    }catch(error){if(version===modeVersion)feedNotice.failed(error, state.data.mode, refresh);}
     finally { refreshing=false; }
   };
   liveRefresh=setInterval(refresh,30000);
@@ -540,18 +544,20 @@ async function setMode(mode,automatic=false){
   closeMenus();
   if(mode==='live' && !isSample())return;
   const version=++modeVersion;
-  if(mode==='sample'){clearInterval(liveRefresh);if(!isSample())selectDataset(SAMPLE);return;}
+  if(mode==='sample'){clearInterval(liveRefresh);feedNotice.show();if(!isSample())selectDataset(SAMPLE);return;}
   if(offlineFile){
     if(!automatic)modal('Connect collected feeds','<p>This file includes Live and Replay with sample data. Open the local project to collect Google and X feeds.</p>'+collectorInstructions);
     return;
   }
   try{
-    if(!automatic && savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
+    if(!automatic)feedNotice.show('Loading collected feeds…');
+    if(!automatic && savedReport) { selectDataset(savedReport);feedNotice.show();watchCollector(version)();return; }
     const data=await readLiveReport();if(version!==modeVersion)return;
+    feedNotice.show();
     if(automatic && !data.status.google.enabled && !data.status.x.enabled && !data.latestFeeds?.length)return;
     if(automatic && (state.view!=='live' || $('ask-panel').open))return;
     selectDataset(data);watchCollector(version);
-  }catch(err){if(version===modeVersion && !automatic)modal('Collected feeds unavailable','<p>'+esc(err.message)+'</p>'+collectorInstructions);}
+  }catch(err){if(version===modeVersion)feedNotice.failed(err, state.data.mode, () => setMode('live'));}
 }
 
 stampIcons();

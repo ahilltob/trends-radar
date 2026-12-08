@@ -34,6 +34,12 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   const calls = [];
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     calls.push({ url: String(url), options });
+    if (url.pathname.endsWith('/read_trends_radar_live_snapshot')) {
+      if (unavailable) return new Response(null, {status:503});
+      const {include_sightings} = JSON.parse(options.body);
+      return Response.json({through:2, directories:[], cycles:[], feeds:[[2,event]],
+        sightings:include_sightings ? [['google','CA','Northern lights',time,2,1,{},2,1]] : []});
+    }
     const { after_seq } = JSON.parse(options.body);
     if (after_seq === 0) return Response.json({ through:2, cursors:[1],
       rows:[[1,{ type:'directory', time, locations:[] }]] });
@@ -50,7 +56,8 @@ test('Vercel API routes use the private reader and recover after a failed cold s
 
   const nextCall = calls.length;
   const result = await invoke(live, '/api/live');
-  assert.deepEqual(JSON.parse(calls[nextCall].options.body), { after_seq:1, through_seq:null });
+  assert.deepEqual(JSON.parse(calls[nextCall].options.body), {include_sightings:true});
+  assert.equal(calls.length,nextCall + 1);
   assert.equal(result.code, 200);
   assert.equal(result.headers['Cache-Control'], 'no-store');
   assert.equal(result.body.mode, 'live');
@@ -60,6 +67,7 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   assert.equal(replayData.code, 200);
   assert.deepEqual(replayData.body.feeds[0].snapshots, [{time,rank:1,total:1}]);
   assert.equal((await invoke(status, '/api/status')).body.google.intervalMinutes, 15);
+  assert.deepEqual(JSON.parse(calls.at(-1).options.body), {include_sightings:false});
   assert.equal((await invoke(live, '/api/live', 'POST')).code, 405);
   const savedAnswer = await invoke(ask, '/api/ask', 'POST', {
     question:'What is trending in Canada?', context:{mode:'live',source:'google'}
@@ -71,7 +79,8 @@ test('Vercel API routes use the private reader and recover after a failed cold s
   assert.equal(disabled.code, 503);
   assert.match(disabled.body.error, /paid X collection is off/i);
   for (const { url, options } of calls) {
-    assert.equal(url, 'https://radar.example/rest/v1/rpc/read_trends_radar_page');
+    assert.ok(['https://radar.example/rest/v1/rpc/read_trends_radar_page',
+      'https://radar.example/rest/v1/rpc/read_trends_radar_live_snapshot'].includes(url));
     assert.equal(options.method, 'POST');
     const headers = new Headers(options.headers);
     assert.equal(headers.get('apikey'), settings.SUPABASE_PUBLISHABLE_KEY);

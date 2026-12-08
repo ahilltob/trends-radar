@@ -63,6 +63,7 @@ rollback;
 
 \ir x-post-cache.sql
 \ir journal-pages.sql
+\ir live-snapshot.sql
 \ir news-headlines.sql
 \ir match-grants.sql
 \ir match-runner.sql

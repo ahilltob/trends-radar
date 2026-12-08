@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { RadarStore } from './store.mjs';
+import { RadarStore, rankedEntry, topicId } from './store.mjs';
 
 function networkError() {
   return Object.assign(new Error('The Supabase journal could not be reached.'), {code:'NETWORK', retryable:true});
@@ -87,6 +87,7 @@ class SupabaseStore extends RadarStore {
     super(undefined, options);
     this.request = request;
     this.readOnly = readOnly;
+    this.liveSnapshot = readOnly && options.liveSnapshot;
     this.externalScheduler = true;
     this.cursor = 0;
     this.refreshedAt = 0;
@@ -103,7 +104,12 @@ class SupabaseStore extends RadarStore {
   }
   async readTail() {
     if (this.readOnly) {
-      await this.readPages();
+      // A new or long-suspended Live worker must not replay the entire archive.
+      if (this.liveSnapshot && (this.liveSnapshot === 'status' || Date.now() - this.refreshedAt > 300_000)) {
+        await this.readLiveSnapshot();
+      } else {
+        await this.readPages();
+      }
       this.refreshedAt = Date.now();
       return;
     }
@@ -120,6 +126,39 @@ class SupabaseStore extends RadarStore {
       }
     }
     this.refreshedAt = Date.now();
+  }
+  async readLiveSnapshot() {
+    const response = await this.request('rpc/read_trends_radar_live_snapshot', {
+      method:'POST', headers:{'Content-Type':'application/json'},
+      body:JSON.stringify({include_sightings:this.liveSnapshot === 'live'})
+    });
+    const {through, sightings, feeds, cycles, directories} = await response.json();
+    if (!Number.isSafeInteger(through) || through < this.cursor ||
+        ![sightings, feeds, cycles, directories].every(Array.isArray)) {
+      throw new Error('Invalid saved feed snapshot.');
+    }
+
+    // Keep the last complete snapshot available if a newer response is incomplete.
+    const next = new RadarStore(undefined, {trackRanks:false});
+    const firstOrder = new Map();
+    for (const [source, locationId, rawTitle, time, seq, rank, row] of sightings) {
+      const title = rawTitle.trim();
+      if (!title) continue;
+      const id = topicId(title);
+      if (!next.topics.has(id)) next.topics.set(id, {id, title});
+      const key = JSON.stringify([source, locationId, id]);
+      const previous = next.firstObservations.get(key);
+      const order = firstOrder.get(key);
+      if (previous && (previous.time < time || (previous.time === time &&
+          (order < seq || (order === seq && previous.rank <= rank))))) continue;
+      next.firstObservations.set(key, {...rankedEntry(id, title, rank, row), source, locationId, time});
+      firstOrder.set(key, seq);
+    }
+    for (const group of [directories, cycles, feeds]) {
+      for (const [, event] of group) next.apply(event);
+    }
+    Object.assign(this, next);
+    this.cursor = through;
   }
   async readPages() {
     // Share one retry budget across the entire read, including its first page.
