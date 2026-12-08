@@ -96,7 +96,7 @@ Restart the server after changing these settings. **Feed status** reports collec
 
 The server saves successful and failed polls in daily journals under **.radar-data/**. Leave it running to build local history. Live shows the latest successful list, its collection time, and any later collection failure. A successful empty list is recorded separately from a failed poll. The browser refreshes collected data from the local server every 30 seconds.
 
-Opening Live, selecting a place, and replaying a story use saved snapshots. In Live, clicking an X trend title or its **Why?** button can request up to ten matching posts tagged in Canada or the U.S. Both actions reuse the saved result for that occurrence, including an empty result. Replay shows only examples already saved by the selected time.
+Opening Live, selecting a place, and replaying a story use saved snapshots. Clicking **Why?** on a live X trend can fetch and save up to ten public posts mentioning the trend during its time window. Clicking the title opens the same posts. The map location tells you where the topic ranked. The authors can be anywhere. Older searches used Canada and U.S. geotags. A live click can search again if that older search was empty. Replay shows only examples already saved by the selected time.
 
 ### Alternative Node hosting
 

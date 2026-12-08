@@ -130,6 +130,32 @@ test('empty, missing, and unavailable X samples never call AI or web research',a
   assert.equal(body.sources.length,2);
 });
 
+test('an empty verified X search cites its feed and time window and distinguishes saved-only misses',async()=>{
+  const map = {...context,topicId:'live-c2t5IHRyYWlu',topicTitle:'Untrusted title',placeName:'Untrusted place'};
+  const batch = {...sample([]),title:'SkyTrain', locationId:'x-ca', observedAt:at, rank:3, searchScope:'public'};
+  const {body} = await ask({map,readXPosts:async()=>batch,reserve:never});
+  assert.match(body.answer,/Canada X feed listed “SkyTrain” at #3/);
+  assert.match(body.answer,/no matching public posts/);
+  assert.match(body.answer,/Dec 6.*11:00.*ET to Dec 6.*1:00.*ET/i);
+  assert.doesNotMatch(body.answer,/untrusted/i);
+  assert.deepEqual(body.sources,[{title:'SkyTrain · Canada · X', topicId:map.topicId, placeId:'CA', source:'x', time:at}]);
+
+  const miss = await ask({map:{...map,mode:'replay',asOf:at},reserve:never,
+    readXPosts:async()=>({...batch,rank:null,posts:mixed,fetchedAt:'2026-12-07T12:00:00Z'})});
+  assert.match(miss.body.answer,/listed “SkyTrain” on/);
+  assert.match(miss.body.answer,/by the selected replay time/);
+  assert.doesNotMatch(miss.body.answer,/#3|no matching|public posts|Untrusted/);
+  assert.equal(miss.body.sources.length,1);
+});
+
+test('public and geotagged samples describe their actual search scopes',async()=>{
+  for (const [scope,expected] of [['public',/public posts from any location/],['geotagged-ca-us',/posts tagged in Canada/]]) {
+    const answer = await ask({savedOnly:true,reserve:never,readXPosts:async()=>({...sample(mixed),searchScope:scope})});
+    assert.match(answer.body.answer,expected);
+    assert.doesNotMatch(answer.body.answer,/keyword search across Canada/);
+  }
+});
+
 test('saved-only and replay requests ask the shared reader for archived posts only',async()=>{
   const saved=await ask({savedOnly:true,reserve:never});
   assert.equal(saved.readCalls[0].savedOnly,true);

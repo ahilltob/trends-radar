@@ -44,6 +44,18 @@ function datedPosts(batch, start, end) {
   }).slice(0,10);
 }
 
+// A previously dispatched paid search may still be running or awaiting reconciliation.
+// Changing the query must not turn an ambiguous charge into a second paid dispatch.
+function checkPriorClaim(entry, clock) {
+  if (!entry || !entry.state || entry.state === 'ready') return;
+  if (entry.state === 'pending') throw fail('The post lookup is in progress. Try again shortly.',503);
+  if (entry.state === 'retry') {
+    if (Date.parse(entry.retryAt) <= clock) return;
+    throw fail('X rejected the last request. Try again after the cooldown.',503);
+  }
+  throw fail('The previous post lookup needs review before another paid request.',503);
+}
+
 export function createXPostReader({env,store,xClient,now=Date.now}) {
   const pending = new Map();
   const localPosts = store.savedXPosts ?? new Map();
@@ -105,24 +117,32 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     const start = run - hour;
     const window = {start:iso(start),end:iso(end)};
     const result = {title,locationId,observedAt:stamp,runStartedAt,window};
-    const key = 'live-episode_'+createHash('sha256').update(JSON.stringify([id,locationId,runStartedAt])).digest('hex');
+    const episodeHash = createHash('sha256').update(JSON.stringify([id,locationId,runStartedAt])).digest('hex');
+    const key = 'live-public_'+episodeHash;
+    const regionalKey = 'live-episode_'+episodeHash;
+    const keys = [key,regionalKey,id];
     const batches = store.externalScheduler
-      ? await rpc('read_trends_radar_saved_x_posts',{p_keys:[key,id]})
-      : {[key]:localPosts.get(key),[id]:localPosts.get(id)};
+      ? await rpc('read_trends_radar_saved_x_posts',{p_keys:keys})
+      : Object.fromEntries(keys.map(k=>[k,localPosts.get(k)]));
     const ready = batch => Array.isArray(batch?.posts) && Number.isFinite(Date.parse(batch.fetchedAt)) &&
       (!replay || Date.parse(batch.fetchedAt) <= cutoff);
-    if (ready(batches[key])) {
-      return {...result,posts:datedPosts(batches[key],start,end),fetchedAt:batches[key].fetchedAt,cached:true};
+    let empty = {...result,searchScope:null,posts:[],fetchedAt:null,cached:false};
+    for (const [cacheKey,searchScope] of [[key,'public'],[regionalKey,'geotagged-ca-us']]) {
+      const batch = batches[cacheKey];
+      if (!ready(batch)) continue;
+      const cached = {...result,searchScope,posts:datedPosts(batch,start,end),fetchedAt:batch.fetchedAt,cached:true};
+      if (cached.posts.length) return cached;
+      if (!empty.cached) empty = cached;
     }
-    // Older batches were global recent searches. Only individual posts actually
+    // Older topic-wide batches were geotagged recent searches. Only posts actually
     // published around this episode can qualify; an old empty search proves nothing.
     const legacy = batches[id];
     if (ready(legacy) && Date.parse(legacy.fetchedAt) >= run && Date.parse(legacy.fetchedAt) <= end+hour) {
       const posts = datedPosts(legacy,start,end);
-      if (posts.length) return {...result,posts,fetchedAt:legacy.fetchedAt,cached:true};
+      if (posts.length) return {...result,searchScope:'geotagged-ca-us',posts,fetchedAt:legacy.fetchedAt,cached:true};
     }
-    const empty = {...result,posts:[],fetchedAt:null,cached:false};
-    if (readOnly) return empty;
+    if (readOnly || empty.searchScope === 'public') return empty;
+    if (empty.cached && (!paidEnabled(env) || !env.X_BEARER_TOKEN?.trim())) return empty;
     if (!paidEnabled(env)) throw fail('Paid X collection is off.',503);
     if (!env.X_BEARER_TOKEN?.trim()) throw fail('The X bearer token is missing.',503);
     if (end < clock-7*day+60_000) return empty;
@@ -131,8 +151,10 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
       const latest = await resolve(id,locationId,clock,false);
       if (!latest?.current || latest.runStartedAt !== runStartedAt) return empty;
     }
+    checkPriorClaim(batches[regionalKey],clock);
+    checkPriorClaim(legacy,clock);
     const searchWindow = {start:iso(Math.max(start,clock-7*day+60_000)),end:iso(Math.min(end,clock-15_000))};
     const found = await collect(key,title,searchWindow);
-    return {...result,...found,posts:datedPosts(found,start,end)};
+    return {...result,searchScope:'public',...found,posts:datedPosts(found,start,end)};
   };
 }

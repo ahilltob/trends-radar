@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
+import { createHash } from 'node:crypto';
 import { RadarStore,topicId } from '../server/store.mjs';
 import { createXPostReader } from '../server/x-post-reader.mjs';
 
@@ -69,4 +70,70 @@ test('forged time, wrong feed, missing saved rows and explicit saved-only never 
   assert.equal((await read(id,{placeId:'CA',observedAt:time(0)})).fetchedAt,null);
   assert.deepEqual((await read(id,{placeId:'CA',savedOnly:true})).posts,[]);
   assert.equal(paid(),0);
+});
+
+function regionalKey() {
+  return 'live-episode_'+createHash('sha256').update(JSON.stringify([id,'x-ca',time(120)])).digest('hex');
+}
+
+test('a geotagged zero can be searched once publicly, keeping the original Replay result',async()=>{
+  const {store,reader,paid}=fixture();
+  store.savedXPosts.set(regionalKey(),{posts:[],fetchedAt:time(181)});
+  const at={placeId:'CA',observedAt:time(180)};
+  const saved=await reader()(id,{...at,savedOnly:true});
+  assert.equal(saved.searchScope,'geotagged-ca-us');
+  assert.deepEqual(saved.posts,[]);
+  assert.equal((await reader({})(id,at)).searchScope,'geotagged-ca-us');
+  assert.equal(paid(),0);
+  const first=await reader()(id,at);
+  assert.equal(first.searchScope,'public');
+  assert.deepEqual(first.posts,[post(179)]);
+  assert.deepEqual(await reader()(id,at),{...first,cached:true});
+  assert.equal(paid(),1);
+  assert.deepEqual(await reader()(id,{...at,mode:'replay',asOf:time(182)}),saved);
+  assert.equal((await reader()(id,{...at,mode:'replay',asOf:time(186)})).searchScope,'public');
+});
+
+test('usable geotagged episode and topic samples remain available without another charge',async()=>{
+  const {store,reader,paid}=fixture();
+  for (const key of [id,regionalKey()]) {
+    store.savedXPosts.clear();
+    store.savedXPosts.set(key,{posts:[post(175)],fetchedAt:time(181)});
+    const saved=await reader()(id,{placeId:'CA',observedAt:time(180)});
+    assert.deepEqual(saved.posts,[post(175)]);
+    assert.equal(saved.searchScope,'geotagged-ca-us');
+  }
+  assert.equal(paid(),0);
+});
+
+test('an empty public lookup is shared, including after restart, without another dispatch',async t=>{
+  const {store}=fixture();
+  const fetchPosts=t.mock.fn(async()=>[]);
+  const shared=()=>createXPostReader({env,store,xClient:{fetchPosts},now:()=>Date.parse(time(185))});
+  const options={placeId:'CA',observedAt:time(180)};
+  store.savedXPosts.set(regionalKey(),{posts:[],fetchedAt:time(181)});
+  const reader=shared();
+  const [first,other]=await Promise.all([reader(id,options),reader(id,options)]);
+  assert.deepEqual(first.posts,[]);
+  assert.equal(first.searchScope,'public');
+  assert.deepEqual(other,{...first,cached:true});
+  assert.deepEqual(await shared()(id,options),other);
+  assert.equal(fetchPosts.mock.callCount(),1);
+});
+
+test('old unresolved charges and unexpired cooldowns cannot be bypassed by the broader search',async()=>{
+  const {store,reader,paid}=fixture();
+  const at={placeId:'CA',observedAt:time(180)};
+  for (const key of [regionalKey(),id]) {
+    for (const state of ['uncertain','pending','retry']) {
+      store.savedXPosts.clear();
+      store.savedXPosts.set(key,{state,retryAt:time(200)});
+      await assert.rejects(reader()(id,at),error=>error.status===503);
+      assert.equal((await reader()(id,{...at,savedOnly:true})).fetchedAt,null);
+    }
+  }
+  assert.equal(paid(),0);
+  store.savedXPosts.set(id,{state:'retry',retryAt:time(181)});
+  assert.equal((await reader()(id,at)).searchScope,'public');
+  assert.equal(paid(),1);
 });

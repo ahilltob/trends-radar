@@ -1,4 +1,7 @@
 import { detailFormat, readClaims, renderClaims } from './ask-explanation.mjs';
+import { X_LOCATIONS } from './x.mjs';
+import { topicId } from './store.mjs';
+import { emptyPostDescription, postScopeDescription, postTimeLabel } from '../public/x-post-display.mjs';
 
 const words = value => String(value || '').normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 const why = /^why(?:\s+(?:is|was|are|were)\s+(.{1,160}?)\s+trending)?[?!.]*$/iu;
@@ -45,7 +48,13 @@ function prepareSample(raw, context) {
     texts.add(content);
     posts.push(post);
   }
-  return {posts, title:raw.title};
+  const observed = Date.parse(raw.observedAt);
+  const observation = typeof raw.title === 'string' && typeof raw.locationId === 'string' &&
+    Number.isFinite(observed) && observed <= Date.parse(context.asOf)
+    ? {title:raw.title, locationId:raw.locationId, observedAt:raw.observedAt, rank:raw.rank} : null;
+  const window = Number.isFinite(start) && Number.isFinite(end) && start <= end
+    ? {start:new Date(start).toISOString(), end:new Date(end).toISOString()} : null;
+  return {posts, title:raw.title, searchScope:raw.searchScope, fetchedAt:raw.fetchedAt, window, observation};
 }
 
 export async function loadAskPostSample({context,savedOnly}, readXPosts) {
@@ -53,9 +62,9 @@ export async function loadAskPostSample({context,savedOnly}, readXPosts) {
     const result = await readXPosts(context.topicId,{placeId:context.placeId || context.country,mode:context.mode,
       observedAt:context.observedAt,asOf:context.asOf,savedOnly:savedOnly || context.mode === 'replay'});
     if (context.mode === 'replay' && !(Date.parse(result.fetchedAt) <= Date.parse(context.asOf))) {
-      return {posts:[],unsaved:true};
+      return prepareSample({...result,posts:[],fetchedAt:null,searchScope:null},context);
     }
-    return {...prepareSample(result,context),unsaved:!result.fetchedAt};
+    return prepareSample(result,context);
   } catch (error) {
     return {posts:[],unavailable:true,missingTrend:error?.status === 404};
   }
@@ -63,8 +72,18 @@ export async function loadAskPostSample({context,savedOnly}, readXPosts) {
 
 function sampleLimit(sample) {
   const count = sample.posts.length;
-  return 'The sample contains ' + count + ' matching ' + (count === 1 ? 'post' : 'posts') +
-    ' from a keyword search across Canada and the U.S. It cannot establish what drove the ranking.';
+  return 'The sample contains ' + count + ' matching ' + (count === 1 ? 'post' : 'posts') + '. ' +
+    postScopeDescription(sample.searchScope) + ' The sample alone cannot establish what drove the ranking.';
+}
+
+function citeObservation(observation, result) {
+  const {title,locationId,observedAt,rank} = observation;
+  const place = X_LOCATIONS.find(location=>location.id === locationId);
+  const feed = place ? 'The ' + place.name + ' X feed' : 'The selected X feed';
+  const position = Number.isSafeInteger(rank) && rank > 0 ? ' at #' + rank : '';
+  result.sources.push({title:title + ' · ' + (place?.name || 'Selected feed') + ' · X', topicId:topicId(title),
+    source:'x', placeId:place?.kind === 'country' ? place.country : locationId, time:observedAt});
+  return feed + ' listed “' + title + '”' + position + ' on ' + postTimeLabel(observedAt) + '. [1]';
 }
 
 function excerptPriority(post,title) {
@@ -99,9 +118,10 @@ export function answerWithPostExcerpts(sample, context, notice, ungrounded = fal
   if (!sample.posts.length) {
     if (sample.missingTrend) result.answer = 'I couldn’t find this topic in the selected X feed at that time.';
     else if (sample.unavailable) result.answer = 'The X post sample is temporarily unavailable. Try opening this trend again.';
-    else if (sample.unsaved) result.answer = context.mode === 'replay' ? 'No X posts were saved for this trend by the selected replay time.'
-      : 'There are no saved X posts for this trend and time window.';
-    else result.answer = 'The X search returned no matching posts in this trend’s time window.';
+    else {
+      result.answer = emptyPostDescription(sample,context.mode);
+      if (sample.observation) result.answer = citeObservation(sample.observation,result) + '\n\n' + result.answer;
+    }
     return result;
   }
   const useful = sample.posts.filter(post=>post.substantive);

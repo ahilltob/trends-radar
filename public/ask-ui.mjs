@@ -42,8 +42,8 @@ function sourceLink(source, label, onReplay) {
 function evidenceAnswer(result, onReplay) {
   const card = element('article','ask-answer');
   const entries = Array.isArray(result.sources) ? result.sources : [];
-  const savedLabel = result.evidenceType === 'x_posts' && entries.some(source => /^https:\/\/x\.com\//i.test(source.url || ''))
-    ? 'Saved X posts' : 'Saved feeds';
+  const hasPostSources = entries.some(source => /^https:\/\/x\.com\//i.test(source.url || ''));
+  const savedLabel = result.evidenceType === 'x_posts' ? (hasPostSources ? 'Saved X posts' : 'X post lookup') : 'Saved feeds';
   const label = {sample:'Offline sample', saved:savedLabel, ai:'Trends Radar AI'}[result.mode] || 'Trends Radar';
   card.append(element('strong','ask-byline',label));
   const body = element('p','ask-answer-text');

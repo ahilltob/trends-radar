@@ -36,7 +36,8 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
     paths.push(url.pathname);
     if (url.hostname === 'api.x.com') {
       assert.equal(url.pathname, '/2/tweets/search/recent');
-      assert.ok(url.searchParams.get('query').startsWith(rawTitle + ' '));
+      assert.equal(url.searchParams.get('query'),rawTitle + ' -is:retweet');
+      assert.equal(url.searchParams.get('max_results'),'10');
       assert.equal(url.searchParams.get('end_time'),captured);
       return Response.json({ data: [{ id: '123', text: 'Fixture post', created_at:authored }] });
     }
@@ -55,7 +56,9 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
     }
     if (url.pathname.endsWith('/read_trends_radar_saved_x_posts')) {
       [episodeKey] = args.p_keys;
-      assert.equal(args.p_keys[1],id);
+      assert.match(episodeKey,/^live-public_/);
+      assert.match(args.p_keys[1],/^live-episode_/);
+      assert.equal(args.p_keys[2],id);
       return Response.json(saved ? {[episodeKey]:saved} : {});
     }
     assert.equal(args.p_topic,episodeKey);
@@ -86,6 +89,7 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
   const first = await click(id), second = await click(id);
   assert.equal(first.status, 200);
   assert.equal(first.body.cached, false);
+  assert.equal(first.body.searchScope, 'public');
   assert.equal(first.body.posts[0].text, 'Fixture post');
   assert.deepEqual(second.body, { ...first.body, cached: true });
   process.env.X_PAID_COLLECTION_ENABLED = 'false';

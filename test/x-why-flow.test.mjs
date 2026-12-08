@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -19,8 +20,9 @@ async function invoke(app, url, body) {
   return result;
 }
 
-for (const first of ['Why?', 'posts']) {
-  test(first + ' on a live X row saves the same posts for both actions across a restart', async t => {
+for (const [first, oldEmpty] of [['Why?', false], ['posts', false], ['Why?', true]]) {
+  const scenario = oldEmpty ? ' after an empty geotagged search' : ' on a new trend';
+  test(first + scenario + ' saves the same posts for both actions across a restart', async t => {
     const directory = await mkdtemp(path.join(tmpdir(), 'radar-x-why-'));
     t.after(() => rm(directory, {recursive:true, force:true}));
     const observedAt = new Date(Date.now() - 3 * 60_000).toISOString();
@@ -35,6 +37,12 @@ for (const first of ['Why?', 'posts']) {
       xClient:{fetchPosts}, googleLocations:[]};
     const store = new RadarStore(directory);
     await store.record({type:'feed', source:'x', locationId:'x-ca', time:observedAt, rows:[{title}]});
+    if (oldEmpty) {
+      const previousKey = 'live-episode_' + createHash('sha256')
+        .update(JSON.stringify([id,'x-ca',observedAt])).digest('hex');
+      await store.record({type:'x-posts', cacheKey:previousKey,
+        time:new Date(Date.parse(observedAt) + 60_000).toISOString(), posts:[]});
+    }
     const ask = app => invoke(app, '/api/ask', {question:'Why is this trending?',
       context:{mode:'live', source:'x', topicId:id, topicTitle:title, placeId:'CA', observedAt}});
     const posts = app => invoke(app, '/api/x/posts?' + new URLSearchParams({topic:id, placeId:'CA', observedAt}));

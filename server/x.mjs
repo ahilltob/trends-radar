@@ -246,7 +246,7 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
     if (!literal) throw serviceError('No searchable X topic was supplied.', 400)
     const term = /^#[\p{L}\p{N}_]+$/u.test(literal) ? literal : '"' + literal + '"'
     const payload = await get('/2/tweets/search/recent', 'posts', {
-      query: term + ' (place_country:CA OR place_country:US) -is:retweet',
+      query: term + ' -is:retweet',
       ...(window && {start_time:window.start, end_time:window.end, sort_order:'relevancy'}),
       max_results: '10', 'post.fields': 'created_at',
       expansions: 'author_id', 'user.fields': 'name,username',

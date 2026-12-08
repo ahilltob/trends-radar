@@ -63,6 +63,7 @@ rollback;
 
 \ir x-post-cache.sql
 \ir x-post-episodes.sql
+\ir x-post-cache-states.sql
 \ir journal-pages.sql
 \ir live-snapshot.sql
 \ir news-headlines.sql

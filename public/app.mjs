@@ -10,6 +10,7 @@ import { mountNews, headlineExpiry } from './news.mjs';
 import { mountAsk } from './ask-ui.mjs';
 import { mountFeedNotice } from './feed-notice.mjs';
 import { trendContext, xPostsPath } from './trend-context.mjs';
+import { emptyPostDescription, postScopeDescription, postTimeLabel, postWindowLabel } from './x-post-display.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -472,24 +473,22 @@ async function viewPosts(topicId){
   const sample=isSample();
   const version=modal(context.topicTitle,'<p>Loading posts…</p>');
   try{
-    const {posts,window:period}=sample
+      const data=sample
       ? {posts:(SAMPLE_POSTS[topicId] || []).filter(post=>post.createdAt <= (context.observedAt || context.asOf))}
       : await readApi(xPostsPath(context));
     if(dialogVersion!==version)return;
-    const stamp=value=>shortDate.format(new Date(value))+' at '+formatTime(value)+' ET';
-    const intro=sample?'Fictional sample X posts.':'Matching X posts tagged in Canada or the U.S.';
-    const range=period?.start && period?.end?' The search covered '+stamp(period.start)+' to '+stamp(period.end)+'.':'';
-    const cards=posts.map(post=>{
+      const range=postWindowLabel(data.window);
+      const intro=sample?'Fictional sample X posts.':postScopeDescription(data.searchScope)+(range?' The selected window was '+range+'.':'');
+      const cards=data.posts.map(post=>{
       const url=/^https:\/\/x\.com\/i\/web\/status\/\d+$/.test(post.url||'')?post.url:null;
       const handle=post.username?'@'+post.username.replace(/^@/,''):'';
-      const posted=Number.isFinite(Date.parse(post.createdAt))?stamp(post.createdAt):'';
+        const posted=postTimeLabel(post.createdAt);
       const byline=[handle,posted].filter(Boolean).join(' · ');
       return '<article class="post-card"><b>'+esc(post.author || 'X user')+'</b><small>'+esc(byline)+'</small>'
         +'<p>'+esc(post.text)+'</p>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open on X</a>':'')+'</article>';
     }).join('');
-    const empty=context.mode==='replay'?'No saved posts are available for this trend at the replay time.'
-      :'No matching posts were found for this trend window.';
-    $('dialog-content').innerHTML='<p>'+esc(intro+range)+'</p>'+(cards || '<p>'+empty+'</p>');
+      const empty=sample?'There are no fictional example posts for this selection.':emptyPostDescription(data,context.mode);
+      $('dialog-content').innerHTML=cards?'<p>'+esc(intro)+'</p>'+cards:'<p>'+esc(empty)+'</p>';
   }catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>';}
   if(dialogVersion===version && state.view==='live'){
     $('dialog-content').insertAdjacentHTML('beforeend','<button type="button" class="dialog-action" id="dialog-replay">Replay this topic</button>');
