@@ -5,7 +5,7 @@ import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget
 import { createAskUsage } from './ask-usage.mjs';
 import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
-import { answerWithPostExcerpts, answerWithXResearchFallback, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
+import { answerWithPostExcerpts, answerWithSavedXNews, answerWithXResearchFallback, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
 
 const maxBytes = 24 * 1024;
 const bad = (message, status = 400) => Object.assign(new Error(message), {status});
@@ -120,7 +120,12 @@ export async function sendAsk(request, response, {
     // on posts. The researcher starts with X News after the allowance is reserved.
     let postSample = !xDetail && isXPostQuestion(input)
       ? await loadAskPostSample({...input,savedOnly:input.savedOnly || overview},readXPosts) : null;
-    const researchXWhy = Boolean(postSample && overview && input.context.mode === 'live' && !input.savedOnly);
+    const researchXWhy = Boolean(postSample && overview);
+    const records = createAskRecords({store, readNews, googleLocations});
+    const lookup = args => records(args, input.context);
+    if (researchXWhy && (input.savedOnly || input.context.mode === 'replay')) {
+      return reply(200,await answerWithSavedXNews(postSample,input.context,lookup));
+    }
     if (researchXWhy && !postSample.observation) return reply(200,answerWithXResearchFallback(postSample,input.context));
     if (postSample && !researchXWhy && (input.savedOnly || !postSample.posts.some(post=>post.substantive))) {
       return reply(200,answerWithPostExcerpts(postSample,input.context));
@@ -128,8 +133,6 @@ export async function sendAsk(request, response, {
     // The X reader already verified this snapshot. Topic-detail research reads
     // its publisher passages directly. Neither path needs the full rank archive.
     if (!postSample && !xDetail && store.externalScheduler) await store.refresh();
-    const records = createAskRecords({store, readNews, googleLocations});
-    const lookup = args => records(args, input.context);
     const episode = !postSample && !input.savedOnly && typeof store.request === 'function' && env.RADAR_READ_TOKEN
       ? await findAskEpisode({...input,lookup}) : null;
     const cache = {episode,env,request:store.request};
@@ -190,8 +193,7 @@ export async function sendAsk(request, response, {
     if (postSample) {
       const postNotice = {disabled:'AI summaries are off.',limit:'The remaining monthly AI allowance was too low to summarize these posts.',
         unavailable:'The AI allowance could not be checked.'}[budget.reason] || notice;
-      return reply(200,answerWithPostExcerpts(postSample,input.context,postNotice,
-        budget.reserved && !notice && !asksForPostOverview(input.question)));
+      return reply(200,answerWithPostExcerpts(postSample,input.context,postNotice,budget.reserved && !notice));
     }
     if (!input.savedOnly && isTopicDetail(input.question,input.context,input.priorResearch)) {
       return reply(200,{mode:'saved',partial:true,sources:[],answer:'The saved feed records do not answer that question.',

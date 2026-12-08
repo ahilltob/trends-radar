@@ -60,6 +60,8 @@ for (const [first, oldEmpty] of [['Why?', false], ['posts', false], ['Why?', tru
     const drawer = first === 'Why?' ? after.body : before.body;
     assert.deepEqual(drawer.posts.map(post => post.id), [sample.id]);
     if (first === 'Why?') assert.ok(before.body.sources.every(source => !source.url));
-    assert.ok(answer.body.sources.some(source => source.url === sample.url));
+    assert.deepEqual(answer.body.sources.map(source => source.time), [observedAt]);
+    assert.equal(answer.body.sources[0].url, undefined);
+    assert.doesNotMatch(answer.body.answer, /platform reopened|sampled posts?|drove the ranking/i);
   });
 }

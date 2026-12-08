@@ -255,6 +255,9 @@ export function createAskRecords({store, readNews, googleLocations = GOOGLE_LOCA
     if (!['place_trends','topic_history','headlines'].includes(args.kind)) throw new Error('Unknown saved-record lookup.');
     if (args.source && !['google','x','both'].includes(args.source)) throw new Error('Choose Google, X or both.');
     if (args.kind === 'topic_history' && !args.topic) throw new Error('Choose a topic to read its history.');
+    // A topic-only headline lookup reads the news archive directly. Its time
+    // and subject are already specified, so it needs no ranking or map catalog.
+    if (args.kind === 'headlines' && args.topic && !args.place) return lookupHeadlines(store,readNews,args,null,range);
     if (store.externalScheduler) await store.refresh();
     const index = catalog(store, googleLocations);
     const selected = findPlace(index, args.place);

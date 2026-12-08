@@ -16,6 +16,7 @@ const generated = (...claims)=>[{type:'message',role:'assistant',content:[{type:
 const pubSupport = {sourceId:1,quote:report.excerpt};
 const postSupport = {sourceId:2,quote:'SkyTrain service closure near Central Station'};
 const cause = {kind:'likely_trigger',statement:'Discussion of the SkyTrain closure may have kept the term in view on December 7.',support:[pubSupport,postSupport]};
+const reported = {kind:'reported_context',statement:'SkyTrain service around Central Station closed December 7 for repairs.',support:[pubSupport]};
 
 async function run({postSample=sample,outputs,pages=[report],overrides={}}) {
   const calls=[],opened=[];
@@ -32,8 +33,8 @@ async function run({postSample=sample,outputs,pages=[report],overrides={}}) {
   return {answer,calls,opened};
 }
 
-test('live X Why searches for news about the topic worldwide, then cites a read publisher and regional post',async()=>{
-  const {answer,calls,opened}=await run({outputs:[discovered(report,future,xPage),generated(cause)],pages:[report,future,xPage]});
+test('live X Why uses regional posts as discovery clues and cites only the checked news',async()=>{
+  const {answer,calls,opened}=await run({outputs:[discovered(report,future,xPage),generated(cause,reported)],pages:[report,future,xPage]});
   const search=JSON.parse(calls[0].input[0].content), check=JSON.parse(calls[1].input[0].content);
   assert.deepEqual(calls[0].tools.map(t=>t.type),['web_search']);
   assert.equal(calls[0].tool_choice,'required');
@@ -47,14 +48,14 @@ test('live X Why searches for news about the topic worldwide, then cites a read 
   assert.equal(search.runStartedAt,runStartedAt);
   assert.equal(search.observedAt,observedAt);
   assert.deepEqual(opened[0].map(lead=>lead.url),[report.url,future.url]);
-  assert.deepEqual(check.sources.map(source=>source.type),['publisher','sampled_post']);
+  assert.deepEqual(check.sources.map(source=>source.type),['publisher']);
   assert.doesNotMatch(JSON.stringify(check),/future reopening/);
   assert.match(calls[1].instructions,/cannot explain its start/);
   assert.equal(calls[1].tools,undefined);
   assert.equal(answer.evidenceType,'x_research');
-  assert.equal(answer.researchStatus,'explained');
-  assert.equal(answer.answer,cause.statement+' [1] [2]');
-  assert.deepEqual(answer.sources.map(source=>source.url),[report.url,'https://x.com/i/web/status/123']);
+  assert.equal(answer.researchStatus,'context');
+  assert.equal(answer.answer,reported.statement+' [1]');
+  assert.deepEqual(answer.sources.map(source=>source.url),[report.url]);
   assert.deepEqual(answer.researchContext.articles,[report]);
 });
 
@@ -66,9 +67,16 @@ test('mixed meanings and unrelated posts can yield cited context without a claim
   assert.equal(answer.researchStatus,'context');
   assert.equal(answer.partial,true);
   assert.match(answer.answer,/closed service for repairs on December 7\. \[1\]/);
-  assert.match(answer.answer,/One sampled post discusses service closure near Central Station\. \[2\]/);
-  assert.match(answer.answer,/does not establish/);
-  assert.doesNotMatch(answer.answer,/may have kept|wrote,/);
+  assert.deepEqual(answer.sources.map(source=>source.url),[report.url]);
+  assert.doesNotMatch(answer.answer,/post|sample|establish|ranking|may have kept|wrote,/i);
+});
+
+test('a model-generated ranking disclaimer cannot turn sampled posts into references',async()=>{
+  const disclaimer = {kind:'reported_context',statement:'The sampled X posts do not establish that this news drove the ranking.',
+    support:[pubSupport]};
+  const {answer} = await run({outputs:[discovered(report),generated(reported,disclaimer)]});
+  assert.equal(answer.answer,reported.statement+' [1]');
+  assert.deepEqual(answer.sources,[{url:report.url,title:report.title}]);
 });
 
 test('a mismatched, invented or post-only passage cannot establish the event',async()=>{
@@ -81,23 +89,24 @@ test('a mismatched, invented or post-only passage cannot establish the event',as
   assert.doesNotMatch(answer.answer,/train crashed|may have kept/);
 });
 
-test('sharing the same person across different stories recovers the publisher fact from a rejected trigger',async()=>{
+test('sharing a person with a regional post cannot turn a publisher fact into a ranking claim',async()=>{
   const postSample={...sample,observation:{...sample.observation,title:'Modi'},
     posts:[{...sample.posts[0],text:'Narendra Modi answered questions about water distribution.'}]};
   const page={...report,title:'Report on the invitation',excerpt:'Narendra Modi accepted an invitation to a summit on December 7.'};
   const {answer}=await run({postSample,pages:[page],outputs:[discovered(page),generated({kind:'likely_trigger',
-    statement:'The summit likely drove the ranking.',support:[{sourceId:1,quote:page.excerpt},{sourceId:2,quote:postSample.posts[0].text}]})]});
+    statement:'The summit likely drove the ranking.',support:[{sourceId:1,quote:page.excerpt},{sourceId:2,quote:postSample.posts[0].text}]},
+    {kind:'reported_context',statement:page.excerpt,support:[{sourceId:1,quote:page.excerpt}]})]});
   assert.equal(answer.researchStatus,'context');
-  assert.deepEqual(answer.sources.map(source=>source.url),[page.url,'https://x.com/i/web/status/123']);
+  assert.deepEqual(answer.sources.map(source=>source.url),[page.url]);
   assert.match(answer.answer,/accepted an invitation to a summit/);
   assert.doesNotMatch(answer.answer,/likely drove|water distribution/);
 });
 
 test('a failed read can recover with a different publisher within the call and action budgets',async()=>{
   const failed={url:'https://news.example/paywall',title:'Search result alone'};
-  const {answer,calls}=await run({outputs:[discovered(failed),discovered(followup),generated(cause)],pages:[followup]});
+  const {answer,calls}=await run({outputs:[discovered(failed),discovered(followup),generated(reported)],pages:[followup]});
   assert.deepEqual(calls.map(call=>call.max_tool_calls),[2,2,undefined]);
-  assert.equal(answer.researchStatus,'explained');
+  assert.equal(answer.researchStatus,'context');
   assert.equal(answer.sources[0].url,followup.url);
   assert.ok(!answer.answer.includes(failed.title));
 });
@@ -105,7 +114,7 @@ test('a failed read can recover with a different publisher within the call and a
 test('a mirror can lead to an original publisher page and only the page actually read is cited',async()=>{
   const original={...report,url:'https://transit.example.org/news/closure'};
   const wrapper={title:'A search mirror of an agency notice',url:'https://mirror.example.net/view?url='+encodeURIComponent(original.url)};
-  const {answer,opened}=await run({outputs:[discovered(wrapper),generated(cause)],pages:[original]});
+  const {answer,opened}=await run({outputs:[discovered(wrapper),generated(reported)],pages:[original]});
   assert.deepEqual(opened[0].map(lead=>lead.url),[original.url]);
   assert.deepEqual(answer.sources[0],{title:original.title,url:original.url});
   assert.doesNotMatch(JSON.stringify(answer),/mirror\.example\.net/);
@@ -115,7 +124,7 @@ test('an article updated after the selected instant is dropped before searching 
   const rolling={...report,title:'Rolling transit update',updatedAt:'2026-12-07T20:23:00-05:00',
     excerpt:'SkyTrain service resumed after a later announcement was made.'};
   const earlier={...followup,updatedAt:'2026-12-07T17:46:00-07:00'};
-  const {answer,calls,opened}=await run({outputs:[discovered(rolling),discovered(rolling,earlier),generated(cause)],pages:[rolling,earlier]});
+  const {answer,calls,opened}=await run({outputs:[discovered(rolling),discovered(rolling,earlier),generated(reported)],pages:[rolling,earlier]});
   assert.deepEqual(opened.map(leads=>leads.map(lead=>lead.url)),[[rolling.url],[earlier.url]]);
   const check=JSON.parse(calls.at(-1).input[0].content);
   assert.equal(check.sources[0].updatedAt,earlier.updatedAt);
@@ -128,7 +137,7 @@ test('an article updated after the selected instant is dropped before searching 
 test('a date-only revision cannot establish what a rolling page said during the same day',async()=>{
   const rolling={...report,updatedAt:'2026-12-07',excerpt:'SkyTrain reopened at an unknown hour on the day of the observation.'};
   const earlier={...followup,updatedAt:'2026-12-06'};
-  const {answer}=await run({outputs:[discovered(rolling),discovered(earlier),generated(cause)],pages:[rolling,earlier]});
+  const {answer}=await run({outputs:[discovered(rolling),discovered(earlier),generated(reported)],pages:[rolling,earlier]});
   assert.deepEqual(answer.researchContext.articles,[earlier]);
   assert.equal(answer.sources[0].url,earlier.url);
 });
@@ -140,13 +149,11 @@ test('no sampled posts still permits dated publisher context and no invented pos
   assert.deepEqual(answer.sources.map(source=>source.url),[report.url]);
 });
 
-test('if no publisher is readable, summarize backed discussion and keep cause unverified',async()=>{
-  const {answer}=await run({pages:[],outputs:[discovered(future),discovered(future),generated(
-    {kind:'discussion',statement:'SkyTrain service closure',support:[{...postSupport,sourceId:1}]})]});
-  assert.equal(answer.researchStatus,'context');
-  assert.deepEqual(answer.sources.map(source=>source.url),['https://x.com/i/web/status/123']);
-  assert.match(answer.answer,/One sampled post discusses SkyTrain service closure/);
-  assert.match(answer.answer,/could not verify a specific event/);
+test('without any readable news a regional post supplies neither an answer nor a reference',async()=>{
+  const {answer}=await run({pages:[],outputs:[discovered(future),discovered(future)]});
+  assert.equal(answer.researchStatus,'inconclusive');
+  assert.deepEqual(answer.sources,[]);
+  assert.doesNotMatch(answer.answer,/commuter|Central Station|sampled post|drove the ranking/i);
 });
 
 for (const stage of ['search','reader']) {
@@ -246,7 +253,7 @@ test('a New York story can explain attention in Toronto without a single regiona
   assert.deepEqual(answer.sources.map(s=>s.url),[article.url,story.url]);
   assert.deepEqual(answer.xNewsLookup,{status:'matched',eligibleStories:1});
   assert.equal(answer.researchStatus,'explained');
-  assert.match(answer.answer,/no matching posts[^\n]*Toronto/i);
+  assert.doesNotMatch(answer.answer,/\bposts?\b/i);
 });
 
 test('worldwide legacy posts cannot substitute for regional evidence when X News is unavailable',async()=>{
@@ -277,21 +284,20 @@ test('news citations cannot support claims about regional posts, including claus
   assert.match(JSON.parse(calls[1].input[0].content).localAlternatives[0],/visit to Canada/);
   assert.equal(answer.researchStatus,'context');
   assert.match(answer.answer,/farm rally in Moga/);
-  assert.match(answer.answer,/One sampled post discusses his planned visit to Canada\. \[2\]/);
-  assert.deepEqual(answer.sources.map(source=>source.url),[rally.url,'https://x.com/i/web/status/123']);
-  assert.doesNotMatch(answer.answer,/may be prompting|supplied Canadian posts|election result/);
+  assert.deepEqual(answer.sources.map(source=>source.url),[rally.url]);
+  assert.doesNotMatch(answer.answer,/may be prompting|\bposts?\b|election result/);
 });
 
-test('verified discussion of another event favors independently supported local context over a competing X News story',async()=>{
-  const {answer}=await run({postSample:modi,pages:[rally,visit],outputs:[discovered(rally),discovered(visit),generated(
-    {kind:'likely_trigger',statement:'The farm rally in Moga may explain this trend.',support:[
-      {sourceId:1,quote:rally.excerpt},{sourceId:3,quote:rallyStory.excerpt}]},
+test('an alternative story found from a regional clue can lead with a publisher citation when X News covers a competing event',async()=>{
+  const {answer,calls}=await run({postSample:modi,pages:[rally,visit],outputs:[discovered(rally),discovered(visit),generated(
+    {kind:'reported_context',statement:visit.excerpt,support:[{sourceId:2,quote:visit.excerpt}]},
     {kind:'likely_trigger',statement:'The planned visit may explain attention around the trade agreement.',support:[
       {sourceId:2,quote:visit.excerpt},{sourceId:4,quote:modi.posts[0].text}]},
-    {kind:'discussion',statement:'the trade agreement',support:[{sourceId:4,quote:modi.posts[0].text}]})],
+    {kind:'likely_trigger',statement:'The farm rally in Moga may explain this trend.',support:[
+      {sourceId:1,quote:rally.excerpt},{sourceId:3,quote:rallyStory.excerpt}]})],
     overrides:{searchXNews:lookupRally}});
-  assert.equal(answer.researchStatus,'explained');
-  assert.match(answer.answer,/The planned visit may explain/);
-  assert.doesNotMatch(answer.answer,/farm rally/);
-  assert.deepEqual(answer.sources.map(source=>source.url),[visit.url,'https://x.com/i/web/status/123']);
+  assert.deepEqual(JSON.parse(calls[1].input[0].content).localAlternatives,[modi.posts[0].text]);
+  assert.equal(answer.researchStatus,'context');
+  assert.equal(answer.answer,visit.excerpt+' [1]');
+  assert.deepEqual(answer.sources.map(source=>source.url),[visit.url]);
 });

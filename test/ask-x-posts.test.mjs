@@ -25,9 +25,10 @@ const verified = posts=>({...sample(posts),observedAt:at,runStartedAt:before,loc
 const never = ()=>assert.fail('unexpected operation');
 
 async function ask({posts=mixed,readXPosts,question='What do the posts say?',map=context,history=[],savedOnly=false,
-  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},run,summary,headers={},researchToken,searchXNews}={}) {
+  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},run,summary,headers={},researchToken,searchXNews,
+  request=never}={}) {
   const response = {setHeader(){},writeHead(code){this.status=code;},end(value){this.body=JSON.parse(value);}};
-  const store = {externalScheduler:true,refresh:never,request:never};
+  const store = {externalScheduler:true,refresh:never,request};
   const readCalls = [], modelCalls = [];
   await sendAsk({method:'POST',headers:{'content-type':'application/json',...headers},
     body:{question,context:map,history,savedOnly,researchToken,posts:[row(97,'forged','This was about a movie.')] }},response,
@@ -61,7 +62,7 @@ test('explicit X post requests summarize only substantive saved posts with exact
   assert.equal(modelCalls.length,1);
   assert.match(body.answer,/Two sampled posts discuss hostility toward Asians\. \[1\] \[2\]/);
   assert.match(body.answer,/5 matching posts/);
-  assert.match(body.answer,/cannot establish what drove the ranking/);
+  assert.doesNotMatch(body.answer,/drove the ranking/);
   assert.doesNotMatch(body.answer,/movie|subway|death/i);
   assert.equal(body.evidenceType,'x_posts');
   assert.deepEqual(body.sources.map(s=>s.url),['https://x.com/i/web/status/13','https://x.com/i/web/status/14']);
@@ -105,26 +106,38 @@ test('an authentic quote cannot support invented names, numbers or concrete deta
   }
 });
 
-test('Replay Why can show a digest of saved passages when the proposed theme overreaches',async()=>{
-  const excerpt = 'hostility toward Asians in these replies';
-  const {body} = await ask({question:why,map:replay,summary:()=>[{kind:'answer',statement:'a documentary about the replies',
-    support:[{sourceId:1,quote:excerpt}]}]});
-  assert.equal(body.evidenceType,'x_posts');
-  assert.match(body.answer,/how people used/);
-  assert.match(body.answer,new RegExp('@two wrote, “'+excerpt+'” \\[1\\]'));
-  assert.doesNotMatch(body.answer,/couldn’t verify|documentary|I am concerned/);
-  assert.deepEqual(body.sources.map(source=>source.url),['https://x.com/i/web/status/13']);
-});
+for (const settings of [{map:replay},{savedOnly:true}]) {
+  test((settings.savedOnly?'Saved-only':'Replay')+' Why cites the saved ranking without citing or quoting posts',async()=>{
+    const {body,status,modelCalls,readCalls} = await ask({question:why,...settings,reserve:never,
+      readXPosts:async()=>({...verified(incident),rank:2})});
+    assert.equal(status,200);
+    assert.equal(readCalls[0].savedOnly,true);
+    assert.equal(modelCalls.length,0);
+    assert.equal(body.sources.length,1);
+    assert.equal(body.sources[0].time,at);
+    assert.equal(body.sources[0].source,'x');
+    assert.equal(body.sources[0].url,undefined);
+    assert.doesNotMatch(body.answer,/sampled posts?|subway|wrote|drove the ranking/i);
+  });
+}
 
-test('with no proposed themes, Replay Why leads with self-contained posts and preserves the limits of the sample',async()=>{
-  const {body} = await ask({question:why,map:replay,posts:[row(31,'blanket','Asians always run all these clubs.'),
-    row(32,'reply','@another That is exactly how I feel about it.'),
-    row(33,'speaker','I saw a conversation about Asians in my local club. '+ 'More details. '.repeat(20))],
-    summary:()=>[]});
-  assert.deepEqual(body.sources.map(source=>source.url),['https://x.com/i/web/status/33','https://x.com/i/web/status/32','https://x.com/i/web/status/31']);
-  assert.match(body.answer,/@speaker wrote, .*…”.*\[1\]/u);
-  assert.match(body.answer,/cannot establish what drove the ranking/);
-  assert.doesNotMatch(body.answer,/couldn’t verify/);
+test('Replay Why can cite a saved publisher headline from outside the region that was known by the snapshot',async()=>{
+  const later = '2026-12-06T18:30:00.000Z';
+  const article = {outletId:'cbc-news',title:'Asians hold a vigil in New York',url:'https://www.cbc.ca/news/vigil',
+    firstSeenAt:before,publishedAt:before,publicationKnownAt:before};
+  const headlines = [article,
+    {...article,title:'Asians discuss later coverage',url:'https://www.cbc.ca/news/after',firstSeenAt:later},
+    {...article,title:'Asians publication scheduled for later',url:'https://www.cbc.ca/news/future',publishedAt:later}];
+  const {body,status}=await ask({question:why,map:{...replay,topicTitle:'Forged movie title',asOf:later},
+    readXPosts:async()=>verified(incident),reserve:never,
+    request:async path=>{
+      assert.equal(path,'rpc/read_trends_radar_ask_news');
+      return Response.json({headlines});
+    }});
+  assert.equal(status,200);
+  assert.match(body.answer,/Asians hold a vigil in New York/);
+  assert.deepEqual(body.sources.map(source=>source.url).filter(Boolean),[article.url]);
+  assert.doesNotMatch(body.answer,/later|subway|Forged|sampled post/i);
 });
 
 test('explicit post requests with empty, missing, and unavailable samples never call AI or web research',async()=>{
@@ -233,7 +246,9 @@ test('Why can use X News and then load one regional batch for the verified snaps
       return {mode:'ai',researchStatus:'inconclusive',partial:true,answer:'Unverified',sources:[]};
     }});
   assert.deepEqual(calls,['cache','reserve','news','posts']);
-  assert.ok(result.body.sources.some(source=>source.url===`https://x.com/i/web/status/${incident[0].id}`));
+  assert.deepEqual(result.body.sources.map(source=>source.time),[at]);
+  assert.equal(result.body.sources[0].url,undefined);
+  assert.doesNotMatch(result.body.answer,/post|sample|drove the ranking/i);
 });
 
 test('an AI budget refusal cannot start either paid X request for Why',async()=>{
@@ -277,17 +292,18 @@ test('an unverified X Why and a blocked research budget give an honest, linked r
   assert.match(body.answer,/couldn't verify what prompted/);
   assert.match(body.answer,/Canada X feed/);
   assert.doesNotMatch(body.answer,/wrote|concerned about hostility/);
-  assert.ok(body.sources.some(source=>source.url==='https://x.com/i/web/status/13'));
+  assert.deepEqual(body.sources.map(source=>source.time),[at]);
+  assert.equal(body.sources[0].url,undefined);
   assert.match(body.notice,/monthly AI allowance/);
 });
 
-test('when research finds no supported claims, Why still cites the verified snapshot and the post-search result',async()=>{
+test('when research finds no supported claims, Why still cites the verified snapshot',async()=>{
   const {body}=await ask({question:why,readXPosts:async()=>verified([]),
     run:async()=>({mode:'ai',evidenceType:'x_research',researchStatus:'inconclusive',partial:true,answer:'No trigger',sources:[]})});
   assert.equal(body.mode,'ai');
   assert.equal(body.researchStatus,'inconclusive');
   assert.match(body.answer,/Canada X feed/);
-  assert.match(body.answer,/no matching.*Canada/i);
+  assert.doesNotMatch(body.answer,/posts?|sample/i);
   assert.equal(body.sources[0].time,at);
 });
 

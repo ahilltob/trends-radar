@@ -1,7 +1,7 @@
 import { readAskPages, readPublisherContext } from './ask-read-pages.mjs';
 import { detailFormat, detailInstructions, explanationFormat, explanationInstructions, readClaims, renderClaims } from './ask-explanation.mjs';
 import { planTrendDiscovery, rankDiscoveryLeads } from './ask-discovery.mjs';
-import { asksForPostOverview, postSummaryRequest, renderPostSummary } from './ask-x-posts.mjs';
+import { answerWithSavedXNews, asksForPostOverview, postSummaryRequest, renderPostSummary } from './ask-x-posts.mjs';
 import { researchXTrend } from './ask-x-research.mjs';
 
 // These limits also determine the amount that the API reserves before each paid question.
@@ -408,17 +408,19 @@ export function withFeedObservation(explanation, feed, researchContext) {
 
 export async function runAskAgent({ question, context, history = [], lookup, apiKey, fetchImpl = fetch, readPages = readAskPages,
   publisherPages = readPublisherContext, signal, usage, priorResearch, episode, postSample, researchXWhy, searchXNews, loadRegionalPosts, savedOnly = false }) {
+  const xWhy = postSample && context?.source === 'x' && (researchXWhy ?? asksForPostOverview(question));
+  if (xWhy && (savedOnly || context.mode === 'replay')) return answerWithSavedXNews(postSample,context,lookup);
   if (!apiKey || typeof lookup !== 'function' || !['live','replay'].includes(context?.mode)) throw new Error('Live AI research is unavailable.');
   const endsAt = Date.now() + ASK_LIMITS.timeoutMs;
   const deadline = AbortSignal.timeout(ASK_LIMITS.timeoutMs);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (postSample) {
-    if (context.mode === 'live' && context.source === 'x' && !savedOnly && (researchXWhy ?? asksForPostOverview(question))) {
+    if (xWhy) {
       return researchXTrend({sample:postSample,selected:mapContext(context),searchXNews,loadRegionalPosts,readPages,webLeads,uniquePages,stop,endsAt,
         webActions:ASK_LIMITS.webActions,ask:(params,stage,signal=stop)=>askOpenAI(fetchImpl,apiKey,params,signal,stage,usage)});
     }
     const output = await askOpenAI(fetchImpl,apiKey,postSummaryRequest({question,history},postSample),stop,'X post summary',usage);
-    return renderPostSummary(output,postSample,question);
+    return renderPostSummary(output,postSample);
   }
   const selected = mapContext(context);
   const replay = selected.mode === 'replay';
