@@ -106,5 +106,14 @@
     </div>
     <form id="ask-form"><label class="ask-label" for="ask-input">Your question</label><div class="ask-composer"><textarea id="ask-input" rows="2" maxlength="800" required placeholder="Ask about a trend, place, or time…" enterkeyhint="send"></textarea><button type="submit" id="ask-send" aria-label="Send question" title="Send question"><span data-icon="arrow" data-size="19"></span></button></div></form>
   </dialog>
+  <script>
+    if (location.protocol === 'https:' && location.hostname === 'trends-radar-tawny.vercel.app') {
+      window.va = window.va || function () { (window.vaq = window.vaq || []).push(arguments); };
+      const analytics = document.createElement('script');
+      analytics.src = '/_vercel/insights/script.js';
+      analytics.defer = true;
+      document.head.append(analytics);
+    }
+  </script>
   <script type="module" src="./app.mjs"></script>
 </body></html>
