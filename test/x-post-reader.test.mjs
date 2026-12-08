@@ -45,6 +45,23 @@ test('one verified run serves drawer, Why and later readers with bounded, dated 
   assert.equal(paid(),1);
 });
 
+test('post text is decoded once on live, cached and legacy reads, including literal entity examples',async t=>{
+  const {store}=fixture();
+  const raw={...post(179),text:'R&amp;D &#x3c;update&#62; and literal &amp;amp;'};
+  const fetchPosts=t.mock.fn(async()=>[raw]);
+  const read=createXPostReader({env,store,xClient:{fetchPosts},now:()=>Date.parse(time(185))});
+  const selection={placeId:'CA',observedAt:time(180)};
+  const expected={...raw,text:'R&D <update> and literal &amp;'};
+  assert.deepEqual((await read(id,selection)).posts,[expected]);
+  assert.deepEqual((await read(id,selection)).posts,[expected]);
+  const [saved]=store.savedXPosts.values();
+  assert.deepEqual(saved.posts,[raw]);
+  store.savedXPosts.clear();
+  store.savedXPosts.set(id,saved);
+  assert.deepEqual((await read(id,{...selection,mode:'replay',asOf:time(185)})).posts,[expected]);
+  assert.equal(fetchPosts.mock.callCount(),1);
+});
+
 test('a compatible legacy batch serves both paths and replay uses only information saved by its cutoff',async ()=>{
   const {reader,paid,store}=fixture();
   store.savedXPosts.set(id,{fetchedAt:time(184),posts:[post(0),post(179),post(181)]});

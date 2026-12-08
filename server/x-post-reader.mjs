@@ -1,4 +1,5 @@
 import { createHash } from 'node:crypto';
+import { decodeXml } from './rss.mjs';
 import { topicId as canonicalId } from './store.mjs';
 import { fetchCachedXPosts } from './x-post-cache.mjs';
 
@@ -37,11 +38,16 @@ function localEpisode(store,id,location,until,exact) {
   return best;
 }
 
-function datedPosts(batch, start, end) {
+function postsInWindow(batch, start, end) {
   return batch.posts.filter(post => {
     const time = Date.parse(post?.createdAt);
     return Number.isFinite(time) && time >= start && time <= end;
   }).slice(0,10);
+}
+
+function datedPosts(batch, start, end) {
+  return postsInWindow(batch,start,end).map(post => typeof post.text === 'string'
+    ? {...post, text:decodeXml(post.text)} : post);
 }
 
 // A previously dispatched paid search may still be running or awaiting reconciliation.
@@ -78,7 +84,7 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
   }
 
   async function collect(key,title,window) {
-    const fetchPosts = async () => datedPosts({posts:await xClient.fetchPosts(title,window)}, Date.parse(window.start),Date.parse(window.end));
+    const fetchPosts = async () => postsInWindow({posts:await xClient.fetchPosts(title,window)}, Date.parse(window.start),Date.parse(window.end));
     if (store.externalScheduler) {
       return fetchCachedXPosts({topicId:key,title,fetchPosts,request:store.request,token:env.RADAR_X_CACHE_TOKEN});
     }
@@ -95,7 +101,7 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     return {...await pending.get(key),cached};
   }
 
-  return async function readXPosts(id, {placeId,observedAt,asOf,mode='live',savedOnly=false}={}) {
+  return async function readXPosts(id, {placeId,observedAt,asOf,mode='live',savedOnly=false,onEpisode}={}) {
     const clock = now();
     const replay = mode === 'replay';
     const readOnly = savedOnly || replay;
@@ -117,6 +123,8 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     const start = run - hour;
     const window = {start:iso(start),end:iso(end)};
     const result = {title,locationId,observedAt:stamp,runStartedAt,window};
+    // A failed post lookup still leaves Ask a verified topic, feed and search window.
+    onEpisode?.(result);
     const episodeHash = createHash('sha256').update(JSON.stringify([id,locationId,runStartedAt])).digest('hex');
     const key = 'live-public_'+episodeHash;
     const regionalKey = 'live-episode_'+episodeHash;

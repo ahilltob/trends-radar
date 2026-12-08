@@ -1,7 +1,8 @@
 import { readAskPages, readPublisherContext } from './ask-read-pages.mjs';
 import { detailFormat, detailInstructions, explanationFormat, explanationInstructions, readClaims, renderClaims } from './ask-explanation.mjs';
 import { planTrendDiscovery, rankDiscoveryLeads } from './ask-discovery.mjs';
-import { postSummaryRequest, renderPostSummary } from './ask-x-posts.mjs';
+import { asksForPostOverview, postSummaryRequest, renderPostSummary } from './ask-x-posts.mjs';
+import { researchXTrend } from './ask-x-research.mjs';
 
 // These limits also determine the amount that the API reserves before each paid question.
 export const ASK_MODEL = 'gpt-6-luna';
@@ -406,12 +407,16 @@ export function withFeedObservation(explanation, feed, researchContext) {
 }
 
 export async function runAskAgent({ question, context, history = [], lookup, apiKey, fetchImpl = fetch, readPages = readAskPages,
-  publisherPages = readPublisherContext, signal, usage, priorResearch, episode, postSample }) {
+  publisherPages = readPublisherContext, signal, usage, priorResearch, episode, postSample, researchXWhy, savedOnly = false }) {
   if (!apiKey || typeof lookup !== 'function' || !['live','replay'].includes(context?.mode)) throw new Error('Live AI research is unavailable.');
   const endsAt = Date.now() + ASK_LIMITS.timeoutMs;
   const deadline = AbortSignal.timeout(ASK_LIMITS.timeoutMs);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (postSample) {
+    if (context.mode === 'live' && context.source === 'x' && !savedOnly && (researchXWhy ?? asksForPostOverview(question))) {
+      return researchXTrend({sample:postSample,selected:mapContext(context),readPages,webLeads,uniquePages,stop,endsAt,
+        webActions:ASK_LIMITS.webActions,ask:(params,stage)=>askOpenAI(fetchImpl,apiKey,params,stop,stage,usage)});
+    }
     const output = await askOpenAI(fetchImpl,apiKey,postSummaryRequest({question,history},postSample),stop,'X post summary',usage);
     return renderPostSummary(output,postSample,question);
   }

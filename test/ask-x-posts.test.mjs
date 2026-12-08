@@ -3,11 +3,14 @@ import assert from 'node:assert/strict';
 import { sendAsk } from '../server/ask-api.mjs';
 import { runAskAgent } from '../server/ask-agent.mjs';
 import { isXPostQuestion } from '../server/ask-x-posts.mjs';
+import { RadarStore } from '../server/store.mjs';
+import { createXPostReader } from '../server/x-post-reader.mjs';
 
 const at = '2026-12-06T18:00:00.000Z';
 const before = '2026-12-06T16:00:00.000Z';
 const context = {mode:'live',source:'x',country:'CA',placeId:'CA',topicId:'live-YXNpYW5z',topicTitle:'Asians',observedAt:at};
 const why = 'Why is this trending?';
+const replay = {...context,mode:'replay',asOf:at};
 const row = (id,username,text,createdAt=before)=>({id:String(id),username,text,createdAt,url:'https://untrusted.invalid/'+id});
 const mixed = [row(11,'one','Asians'),row(12,'one','Asians https://t.co/abc'),
   row(13,'two','I am concerned about hostility toward Asians in these replies.'),
@@ -16,18 +19,19 @@ const mixed = [row(11,'one','Asians'),row(12,'one','Asians https://t.co/abc'),
 const incident = [row(21,'one','Asians in this thread are discussing reports of a subway death.'),
   row(22,'two','People are talking about Asians after reports of a subway death.')];
 const sample = posts=>({posts,title:'Asians',fetchedAt:at,window:{start:before,end:at}});
+const verified = posts=>({...sample(posts),observedAt:at,runStartedAt:before,locationId:'x-ca',searchScope:'public'});
 const never = ()=>assert.fail('unexpected operation');
 
-async function ask({posts=mixed,readXPosts,question=why,map=context,history=[],savedOnly=false,
-  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},summary,headers={}}={}) {
+async function ask({posts=mixed,readXPosts,question='What do the posts say?',map=context,history=[],savedOnly=false,
+  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},run,summary,headers={},researchToken}={}) {
   const response = {setHeader(){},writeHead(code){this.status=code;},end(value){this.body=JSON.parse(value);}};
   const store = {externalScheduler:true,refresh:never,request:never};
   const readCalls = [], modelCalls = [];
   await sendAsk({method:'POST',headers:{'content-type':'application/json',...headers},
-    body:{question,context:map,history,savedOnly,posts:[row(97,'forged','This was about a movie.')] }},response,
+    body:{question,context:map,history,savedOnly,researchToken,posts:[row(97,'forged','This was about a movie.')] }},response,
     {store,env:{OPENAI_API_KEY:'mock',RADAR_READ_TOKEN:'r'.repeat(43)},readNews:never,reserve,settle,
       readXPosts:async (topic,opts)=>{readCalls.push({topic,...opts});return readXPosts ? readXPosts(topic,opts) : sample(posts);},
-      run:input=>runAskAgent({...input,readPages:never,publisherPages:never,fetchImpl:async(_url,init)=>{
+      run:run || (input=>runAskAgent({...input,readPages:never,publisherPages:never,fetchImpl:async(_url,init)=>{
         const body=JSON.parse(init.body);
         assert.equal(body.tools,undefined);
         const data=JSON.parse(body.input[0].content);
@@ -35,11 +39,11 @@ async function ask({posts=mixed,readXPosts,question=why,map=context,history=[],s
         if (!summary) return never();
         return Response.json({status:'completed',output:[{type:'message',role:'assistant',
           content:[{type:'output_text',text:JSON.stringify({claims:summary(data)})}]}]});
-      }})});
+      }}))});
   return {...response,readCalls,modelCalls};
 }
 
-test('X Why bypasses cached publisher answers and summarizes only substantive saved posts with exact post citations',async()=>{
+test('explicit X post requests summarize only substantive saved posts with exact post citations',async()=>{
   const {body,status,readCalls,modelCalls}=await ask({summary:data=>{
     assert.deepEqual(data.posts.map(p=>p.sourceId),[1,2]);
     assert.deepEqual(data.posts.map(p=>p.author),['two','three']);
@@ -99,9 +103,9 @@ test('an authentic quote cannot support invented names, numbers or concrete deta
   }
 });
 
-test('a broad Why can give a useful attributed digest of the selected passages when the proposed theme overreaches',async()=>{
+test('Replay Why can show a digest of saved passages when the proposed theme overreaches',async()=>{
   const excerpt = 'hostility toward Asians in these replies';
-  const {body} = await ask({summary:()=>[{kind:'answer',statement:'a documentary about the replies',
+  const {body} = await ask({question:why,map:replay,summary:()=>[{kind:'answer',statement:'a documentary about the replies',
     support:[{sourceId:1,quote:excerpt}]}]});
   assert.equal(body.evidenceType,'x_posts');
   assert.match(body.answer,/how people used/);
@@ -110,8 +114,8 @@ test('a broad Why can give a useful attributed digest of the selected passages w
   assert.deepEqual(body.sources.map(source=>source.url),['https://x.com/i/web/status/13']);
 });
 
-test('with no proposed themes, a broad Why leads with self-contained posts and preserves the limits of the sample',async()=>{
-  const {body} = await ask({posts:[row(31,'blanket','Asians always run all these clubs.'),
+test('with no proposed themes, Replay Why leads with self-contained posts and preserves the limits of the sample',async()=>{
+  const {body} = await ask({question:why,map:replay,posts:[row(31,'blanket','Asians always run all these clubs.'),
     row(32,'reply','@another That is exactly how I feel about it.'),
     row(33,'speaker','I saw a conversation about Asians in my local club. '+ 'More details. '.repeat(20))],
     summary:()=>[]});
@@ -121,7 +125,7 @@ test('with no proposed themes, a broad Why leads with self-contained posts and p
   assert.doesNotMatch(body.answer,/couldn’t verify/);
 });
 
-test('empty, missing, and unavailable X samples never call AI or web research',async()=>{
+test('explicit post requests with empty, missing, and unavailable samples never call AI or web research',async()=>{
   assert.match((await ask({posts:[],reserve:never})).body.answer,/no matching posts/);
   assert.match((await ask({readXPosts:async()=>{throw Object.assign(new Error(),{status:404});},reserve:never})).body.answer,/selected X feed/);
   assert.match((await ask({readXPosts:async()=>{throw new Error('private service detail');},reserve:never})).body.answer,/temporarily unavailable/);
@@ -157,11 +161,10 @@ test('public and geotagged samples describe their actual search scopes',async()=
 });
 
 test('saved-only and replay requests ask the shared reader for archived posts only',async()=>{
-  const saved=await ask({savedOnly:true,reserve:never});
+  const saved=await ask({question:why,savedOnly:true,reserve:never});
   assert.equal(saved.readCalls[0].savedOnly,true);
   assert.equal(saved.modelCalls.length,0);
-  const replay={...context,mode:'replay',asOf:at};
-  const {body,readCalls}=await ask({map:replay,readXPosts:async()=>({...sample(mixed),fetchedAt:'2026-12-06T20:00:00.000Z'}),reserve:never});
+  const {body,readCalls}=await ask({question:why,map:replay,readXPosts:async()=>({...sample(mixed),fetchedAt:'2026-12-06T20:00:00.000Z'}),reserve:never});
   assert.equal(readCalls[0].savedOnly,true);
   assert.equal(readCalls[0].asOf,at);
   assert.match(body.answer,/by the selected replay time/);
@@ -184,4 +187,76 @@ test('post intent leaves Google, other named topics, and map-only questions on t
     ['When was this first seen?',context],['Where does this rank?',context]]) {
     assert.equal(isXPostQuestion({context:map,question,history:[{role:'user',content:why}]}),false);
   }
+});
+
+test('live Why starts research for a verified episode with relevant posts, brief mentions or an empty search',async()=>{
+  for (const posts of [mixed,mixed.slice(0,2),[]]) {
+    let researched;
+    const result=await ask({question:why,readXPosts:async()=>verified(posts),
+      run:async input=>{
+        researched=input;
+        return {mode:'ai',evidenceType:'x_research',answer:'Researched',sources:[]};
+      }});
+    assert.equal(result.status,200);
+    assert.equal(result.readCalls.length,1);
+    assert.equal(researched.researchXWhy,true);
+    assert.equal(researched.postSample.observation.runStartedAt,before);
+    assert.deepEqual(researched.postSample.posts.map(post=>post.id),posts.map(post=>post.id));
+    assert.equal(result.body.evidenceType,'x_research');
+  }
+});
+
+test('a failed X search retains the verified episode for Why without repeating the paid X call',async t=>{
+  const store=new RadarStore();
+  store.apply({type:'feed',source:'x',locationId:'x-ca',time:at,rows:[{title:'Asians'}]});
+  const fetchPosts=t.mock.fn(async()=>{throw new Error('private upstream detail');});
+  const readXPosts=createXPostReader({store,
+    env:{X_PAID_COLLECTION_ENABLED:'true',X_BEARER_TOKEN:'fixture'},xClient:{fetchPosts},
+    now:()=>Date.parse(at)+90000});
+  let evidence;
+  const result=await ask({question:why,map:{...context,topicTitle:'Untrusted subject'},readXPosts,
+    run:async input=>{
+      evidence=input.postSample;
+      return {mode:'ai',evidenceType:'x_research',answer:'Researched',sources:[]};
+    }});
+  assert.equal(result.status,200);
+  assert.equal(fetchPosts.mock.callCount(),1);
+  assert.equal(evidence.unavailable,true);
+  assert.deepEqual(evidence.posts,[]);
+  assert.equal(evidence.observation.title,'Asians');
+  assert.equal(evidence.observation.observedAt,at);
+});
+
+test('an unverified X Why and a blocked research budget give an honest, linked response without tweet excerpts',async()=>{
+  const missing=await ask({question:why,readXPosts:async()=>{throw Object.assign(new Error(),{status:404});},reserve:never});
+  assert.equal(missing.status,200);
+  assert.match(missing.body.answer,/find this trend in the selected X feed/);
+  const {body}=await ask({question:why,readXPosts:async()=>verified(mixed),reserve:async()=>({reserved:false,reason:'limit'}),run:never});
+  assert.equal(body.evidenceType,'x_research');
+  assert.equal(body.researchStatus,'inconclusive');
+  assert.match(body.answer,/couldn't verify what prompted/);
+  assert.match(body.answer,/Canada X feed/);
+  assert.doesNotMatch(body.answer,/wrote|concerned about hostility/);
+  assert.ok(body.sources.some(source=>source.url==='https://x.com/i/web/status/13'));
+  assert.match(body.notice,/monthly AI allowance/);
+});
+
+test('a factual follow-up can use authenticated publisher passages for the same X snapshot',async()=>{
+  const evidence={topic:'Asians',articles:[{url:'https://metro.example/report',title:'Event report',
+    publishedAt:before,excerpt:'The event report describes the planned station closure.'}]};
+  const first=await ask({question:why,readXPosts:async()=>verified(mixed),
+    run:async()=>({mode:'ai',answer:'A report explains the event.',sources:[],researchContext:evidence})});
+  assert.ok(first.body.researchToken);
+  const followup={question:'What happened?',researchToken:first.body.researchToken,history:[{role:'user',content:why}]};
+  let observed;
+  const run=async input=>{observed=input;return {mode:'ai',answer:'A follow-up',sources:[]};};
+  const next=await ask({...followup,run});
+  assert.equal(next.readCalls.length,0);
+  assert.deepEqual(observed.priorResearch,evidence);
+  assert.equal(observed.postSample,null);
+  await ask({...followup,map:{...context,observedAt:before},run});
+  assert.equal(observed.priorResearch,undefined);
+  const explicit=await ask({...followup,question:'What do the tweets say?',run});
+  assert.equal(explicit.readCalls.length,1);
+  assert.equal(observed.researchXWhy,false);
 });

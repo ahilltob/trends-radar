@@ -16,8 +16,10 @@ function receiptKey(readerToken) {
 function scopeBytes(context) {
   if (context?.mode !== 'live') return null;
   const label = s => typeof s === 'string' ? s.normalize('NFKC').trim().toLowerCase() : '';
-  return Buffer.from(JSON.stringify([domain, context.mode, context.source, label(context.country),
-    context.placeId || '', label(context.placeName), context.topicId || '', label(context.topicTitle)]));
+  const scope = [domain, context.mode, context.source, label(context.country),
+    context.placeId || '', label(context.placeName), context.topicId || '', label(context.topicTitle)];
+  if (context.source === 'x' && context.observedAt) scope.push(context.observedAt);
+  return Buffer.from(JSON.stringify(scope));
 }
 
 function boundedEvidence(research) {

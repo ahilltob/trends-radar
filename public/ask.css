@@ -58,7 +58,6 @@
 .ask-answer-text { margin: 4px 0 8px; white-space: pre-wrap; }
 .ask-link { display: inline; padding: 0; color: var(--mint); text-decoration: underline; text-underline-offset: 3px; text-align: left; font: inherit; }
 .ask-sources { margin-top: 7px; font-size: 12px; color: var(--muted); }
-.ask-sources summary { width: fit-content; cursor: pointer; }
 .ask-sources ol { margin: 5px 0; padding-left: 22px; }
 .ask-sources li { padding: 3px 0 0 2px; }
 .ask-notice, #ask-progress { font-size: 12px; line-height: 1.45; color: var(--muted); }

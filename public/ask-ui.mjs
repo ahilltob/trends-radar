@@ -20,6 +20,18 @@ function webUrl(value) {
   } catch { return null; }
 }
 
+function sourceTitle(source) {
+  const title = typeof source.title === 'string' ? source.title.trim() : '';
+  if (title) return title;
+  const href = webUrl(source.url);
+  if (href) {
+    const url = new URL(href);
+    const postId = /^(?:www\.)?(?:x|twitter)\.com$/i.test(url.hostname) && /\/status\/(\d+)\/?$/.exec(url.pathname)?.[1];
+    return postId ? 'X post '+postId : url.hostname;
+  }
+  return [countries[source.placeId], sources[source.source] || 'Saved', 'feed record'].filter(Boolean).join(' ');
+}
+
 function sourceLink(source, label, onReplay) {
   const url = webUrl(source.url);
   if (url) {
@@ -39,11 +51,12 @@ function sourceLink(source, label, onReplay) {
   return element('span','',label);
 }
 
-function evidenceAnswer(result, onReplay) {
+export function evidenceAnswer(result, onReplay) {
   const card = element('article','ask-answer');
   const entries = Array.isArray(result.sources) ? result.sources : [];
   const hasPostSources = entries.some(source => /^https:\/\/x\.com\//i.test(source.url || ''));
-  const savedLabel = result.evidenceType === 'x_posts' ? (hasPostSources ? 'Saved X posts' : 'X post lookup') : 'Saved feeds';
+  const savedLabel = result.evidenceType === 'x_research' ? (entries.length ? 'Saved evidence' : 'Trends Radar') :
+    result.evidenceType === 'x_posts' ? (hasPostSources ? 'Saved X posts' : 'X post lookup') : 'Saved feeds';
   const label = {sample:'Offline sample', saved:savedLabel, ai:'Trends Radar AI'}[result.mode] || 'Trends Radar';
   card.append(element('strong','ask-byline',label));
   const body = element('p','ask-answer-text');
@@ -53,25 +66,32 @@ function evidenceAnswer(result, onReplay) {
     if (!source) body.append(document.createTextNode(portion));
     else {
       const link = sourceLink(source, portion, onReplay);
-      link.title = source.title;
-      link.setAttribute('aria-label', 'Source '+number+', '+source.title);
+      const title = sourceTitle(source);
+      link.title = title;
+      link.setAttribute('aria-label', 'Source '+number+', '+title);
       body.append(link);
     }
   }
   card.append(body);
   if (result.notice) card.append(element('p','ask-notice',result.notice));
   if (entries.length) {
-    const details = element('details','ask-sources');
-    details.append(element('summary','',entries.length+' '+(entries.length===1?'source':'sources')));
+    const section = element('section','ask-sources');
+    section.setAttribute('aria-label', 'Sources');
+    section.append(element('strong','',entries.length+' '+(entries.length===1?'source':'sources')));
     const list = element('ol');
     for (const item of entries) {
       const row = element('li');
-      const title = item.title || 'Saved trend';
-      row.append(sourceLink(item, title, onReplay));
+      const title = sourceTitle(item);
+      if (item.topicId && !webUrl(item.url)) {
+        row.append(document.createTextNode(title+' '));
+        const replay = sourceLink(item, 'Open replay', onReplay);
+        replay.setAttribute('aria-label', 'Open replay for '+title);
+        row.append(replay);
+      } else row.append(sourceLink(item, title, onReplay));
       list.append(row);
     }
-    details.append(list);
-    card.append(details);
+    section.append(list);
+    card.append(section);
   }
   return card;
 }
@@ -106,8 +126,8 @@ export function mountAsk({onReplay}) {
     start.hidden = true;
     turns.setAttribute('aria-busy','true');
     turns.append(element('p','ask-question',question));
-    progress.textContent = !sample && scope.source === 'x' && scope.topicId && question === 'Why is this trending?'
-      ? 'Checking X posts for this trend…' : 'Checking the saved records…';
+    progress.textContent = !sample && scope.mode === 'live' && scope.source === 'x' && scope.topicId && question === 'Why is this trending?'
+      ? 'Looking for posts and reporting about this trend…' : 'Checking the saved records…';
     progress.scrollIntoView({block:'nearest'});
     const controller = new AbortController();
     const pending = {controller, question, timeout:setTimeout(() => controller.abort(), 75_000)};
@@ -130,7 +150,7 @@ export function mountAsk({onReplay}) {
       lastQuestion = question;
       const answer = evidenceAnswer(result, onReplay);
       turns.append(answer);
-      if (result.partial === true) {
+      if (result.partial === true || result.researchStatus === 'inconclusive') {
         progress.textContent = result.notice || result.researchStatus ? '' : 'There wasn’t enough evidence for a full answer.';
       } else {
         progress.textContent = 'Answer ready.';

@@ -5,7 +5,7 @@ import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget
 import { createAskUsage } from './ask-usage.mjs';
 import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
-import { answerWithPostExcerpts, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
+import { answerWithPostExcerpts, answerWithXResearchFallback, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
 
 const maxBytes = 24 * 1024;
 const bad = (message, status = 400) => Object.assign(new Error(message), {status});
@@ -111,13 +111,18 @@ export async function sendAsk(request, response, {
   try { input = await parseBody(request, env.RADAR_READ_TOKEN); }
   catch (error) { return reply(error.status || 400, {error:error.message}); }
   try {
-    // The post reader verifies the selected feed itself. A post question needs
-    // neither the full rank archive nor an older publisher-based explanation.
-    const postSample = isXPostQuestion(input) ? await loadAskPostSample(input,readXPosts) : null;
-    if (postSample && (input.savedOnly || !postSample.posts.some(post=>post.substantive))) {
+    const overview = asksForPostOverview(input.question);
+    const xDetail = input.context.source === 'x' && !input.savedOnly && !overview &&
+      !/\b(?:tweets?|posts?)\b/iu.test(input.question) && isTopicDetail(input.question,input.context,input.priorResearch);
+    const postSample = !xDetail && isXPostQuestion(input) ? await loadAskPostSample(input,readXPosts) : null;
+    const researchXWhy = Boolean(postSample && overview && input.context.mode === 'live' && !input.savedOnly);
+    if (researchXWhy && !postSample.observation) return reply(200,answerWithXResearchFallback(postSample,input.context));
+    if (postSample && !researchXWhy && (input.savedOnly || !postSample.posts.some(post=>post.substantive))) {
       return reply(200,answerWithPostExcerpts(postSample,input.context));
     }
-    if (!postSample && store.externalScheduler) await store.refresh();
+    // The X reader already verified this snapshot. Topic-detail research reads
+    // its publisher passages directly. Neither path needs the full rank archive.
+    if (!postSample && !xDetail && store.externalScheduler) await store.refresh();
     const records = createAskRecords({store, readNews, googleLocations});
     const lookup = args => records(args, input.context);
     const episode = !postSample && !input.savedOnly && typeof store.request === 'function' && env.RADAR_READ_TOKEN
@@ -142,7 +147,7 @@ export async function sendAsk(request, response, {
       const usage = createAskUsage();
       let answer;
       try {
-        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample});
+        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample, researchXWhy});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';
@@ -160,6 +165,7 @@ export async function sendAsk(request, response, {
         return reply(200,finalizeResearchAnswer(answer,input.context,env.RADAR_READ_TOKEN));
       }
     }
+    if (researchXWhy) return reply(200,answerWithXResearchFallback(postSample,input.context,notice));
     if (postSample) {
       const postNotice = {disabled:'AI summaries are off.',limit:'The remaining monthly AI allowance was too low to summarize these posts.',
         unavailable:'The AI allowance could not be checked.'}[budget.reason] || notice;

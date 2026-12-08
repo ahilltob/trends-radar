@@ -18,7 +18,7 @@ Google regions fill their province, territory, state, or district. Circles mark 
 
 Open **Ask Trends Radar** and type a question, or click **Why?** beside a topic in Live. Try “What's trending in Canada?” or “Where did this topic appear first?” You can ask follow-ups and open the numbered sources to inspect a headline or see a feed on the map.
 
-On a live X trend, **Why?** uses the same posts you can open by clicking the trend title. The answer links to individual posts and describes what people in that sample discussed. When the posts point to different stories or leave the event unclear, you can inspect the examples yourself. On a Google trend, follow-ups can use publisher passages and a verified web explanation can be reused for 30 minutes for the same ongoing trend in the same feed.
+On a live X trend, **Why?** reads the posts you can open by clicking the trend title. It uses clues from those posts to search for reporting around the time the trend appeared. The answer explains what the sources support, links to the evidence, and says when the reason for the spike is still unclear. On a Google trend, follow-ups can use publisher passages and a verified web explanation can be reused for 30 minutes for the same ongoing trend in the same feed.
 
 For the offline walkthrough, open the moon-mission replay in **Overlay**. Pause at **8:45 a.m. ET** and ask “Where has it shown up?” Florida Google appears. At **9:05 a.m. ET**, ask again. Miami X appears too. All answers in the offline walkthrough use the fictional sample.
 
