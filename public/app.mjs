@@ -49,6 +49,7 @@ let ask;
 let pinnedHeadline = null, pinExpires = Infinity;
 let feedStart = state.start, feedEnd = state.end;
 let replayScope = {};
+let collectedMapLoad = null;
 function pinHeadline(article) {
   pinnedHeadline = article;
   pinExpires = article ? headlineExpiry(article) : Infinity;
@@ -60,6 +61,7 @@ function pinHeadline(article) {
   return range;
 }
 function openTopicWindow(topicId, article=null) {
+  if (collectedMapLoad?.automatic) collectedMapLoad.replay = false;
   state.topicId = topicId;
   replayScope = {source:state.source, country:state.country, kinds:levelKinds[state.level]};
   state.now = pinHeadline(article).cursor;
@@ -76,6 +78,19 @@ const historyAt = time => currentHistory && Math.min(time,feedEnd) <= currentHis
 const coverageNote = () => !pinnedHeadline ? '' :
   state.now < (observations[0]?.at ?? feedStart) ? 'Before the first saved trend sighting' :
   state.now > feedEnd ? 'After the last saved feed check' : '';
+function setMapBusy(id, busy) {
+  const label = $(id+'-loading');
+  const hidden = !busy;
+  if (label.hidden === hidden) return;
+  $(id).setAttribute('aria-busy', String(busy));
+  label.hidden = hidden;
+  label.textContent = busy ? 'Loading complete trend map data…' : '';
+}
+function updateMapLoading() {
+  setMapBusy('live-map', Boolean(collectedMapLoad));
+  const waitingForRanks = currentHistory?.pending && !coverageNote() && !historyAt(state.now);
+  setMapBusy('map', Boolean(collectedMapLoad?.replay || waitingForRanks));
+}
 function pause() { clearTimeout(interval); state.playing=false; renderPlay(); }
 function renderPlay() {
   $('play').innerHTML=icon(state.playing?'pause':'play',14)+'<span>'+(state.playing?'Pause':'Play')+'</span>';
@@ -406,6 +421,7 @@ function renderFrame(){
   }
   const newestIds=new Set(frame.filter(row=>Date.parse(row.time)>state.now-stepMs).map(row=>row.locationId));
   renderMap($('map'),{mode:'replay',locations:places,activeIds,newestIds,rankById,source:state.source,selectedId:state.selectedId,onSelect:id=>selectPlace(id),view:state.country});
+  updateMapLoading();
   if (outside) $('map-count').textContent=outside;
   else if (currentHistory?.error) $('map-count').innerHTML='Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
   else if (currentHistory && !history) $('map-count').textContent='Loading positions…';
@@ -590,27 +606,40 @@ async function setMode(mode,automatic=false){
   closeMenus();
   if(mode==='live' && !isSample())return;
   const version=++modeVersion;
-  if(mode==='sample'){clearInterval(liveRefresh);feedNotice.show();if(!isSample())selectDataset(SAMPLE);return;}
+  if(mode==='sample'){
+    collectedMapLoad=null;clearInterval(liveRefresh);feedNotice.show();
+    if(!isSample())selectDataset(SAMPLE);
+    updateMapLoading();return;
+  }
   if(offlineFile){
     if(!automatic)modal('Connect collected feeds','<p>This file includes Live and Replay with sample data. Open the local project to collect Google and X feeds.</p>'+collectorInstructions);
     return;
   }
   try{
-    if(!automatic)feedNotice.show('Loading collected feeds…');
-    if(!automatic && savedReport) { selectDataset(savedReport);feedNotice.show();watchCollector(version)();return; }
+    feedNotice.show();
+    if(!automatic && savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
+    collectedMapLoad={automatic,replay:!automatic};
+    updateMapLoading();
     const data=await readLiveReport();if(version!==modeVersion)return;
     feedNotice.show();
     if(automatic && !data.status.google.enabled && !data.status.x.enabled && !data.latestFeeds?.length)return;
-    if(automatic && (state.view!=='live' || $('ask-panel').open))return;
+    if(automatic && (state.view==='news' || (state.view==='replay' && !collectedMapLoad.replay) || $('ask-panel').open))return;
     selectDataset(data);watchCollector(version);
   }catch(err){if(version===modeVersion)feedNotice.failed(err, state.data.mode, () => setMode('live'));}
+  finally {
+    if(version===modeVersion){collectedMapLoad=null;updateMapLoading();}
+  }
 }
 
 stampIcons();
 $('geo-menu').insertAdjacentHTML('beforeend','<div class="menu-heading">Location</div><select class="feed-select" id="feed-jump" aria-label="Find a feed"></select>');
 $('nav-live').onclick=()=>setView('live');
 $('nav-replay').onclick=()=>{
-  if(state.view!=='replay')openTopicWindow(state.topicId,pinnedHeadline);
+  if(state.view!=='replay'){
+    openTopicWindow(state.topicId,pinnedHeadline);
+    // Going straight to Replay also waits for the initial collected dataset.
+    if(collectedMapLoad)collectedMapLoad.replay=true;
+  }
   setView('replay');
 };
 $('nav-news').onclick=()=>setView('news');

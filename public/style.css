@@ -98,6 +98,18 @@ footer{display:flex;justify-content:space-between;align-items:center;color:var(-
 .mode-btn.live > i { background: var(--mint); }
 .mode-btn [data-icon] { margin-left: 2px; }
 .map-stage { background: #102735; }
+.map-loading {
+  position: absolute; top: 50%; left: 50%; z-index: 2; transform: translate(-50%, -50%);
+  display: flex; align-items: center; gap: 9px; width: max-content; max-width: calc(100% - 24px);
+  padding: 9px 14px; border: 1px solid var(--border-strong); border-radius: 8px;
+  background: var(--surface); color: var(--ink); font-size: 13px; font-weight: 600; pointer-events: none;
+}
+.map-loading::before {
+  content: ''; flex: none; width: 12px; height: 12px; border: 2px solid var(--border-strong);
+  border-top-color: var(--accent); border-radius: 50%; animation: map-loading-turn 1s linear infinite;
+}
+@keyframes map-loading-turn { to { transform: rotate(1turn); } }
+@media (prefers-reduced-motion: reduce) { .map-loading::before { animation: none; } }
 .card { box-shadow: 0 5px 16px #04090b22; }
 .map-card { overflow: hidden; }
 .map-head, .card-head, .timeline-head { gap: 12px; }

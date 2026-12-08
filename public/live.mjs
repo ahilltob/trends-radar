@@ -44,6 +44,7 @@ export function mountLive(container, {data, onReplay, onPosts, onAsk}) {
   container.innerHTML = '<div class="live-layout">'
     +'<section class="card live-map-card"><div class="map-head"><h2><span class="heading-icon">'+icon('map',19)+'</span>Coverage map</h2><span class="live-map-scope" id="live-scope"></span></div>'
     +'<div class="map-stage"><svg class="radar-map" id="live-map" role="group" aria-label="Browse Canadian and United States trend feeds"></svg>'
+    +'<div id="live-map-loading" class="map-loading" role="status" hidden></div>'
     +'<div class="map-tools"><button data-live-zoom="in" aria-label="Zoom live map in">'+icon('plus')+'</button><button data-live-zoom="out" aria-label="Zoom live map out">'+icon('minus')+'</button><button data-live-zoom="reset" aria-label="Fit selected place">'+icon('fit')+'</button></div></div>'
     +'<div class="map-legend" id="live-map-legend"></div></section><aside class="card live-directory" id="live-directory" tabindex="-1" aria-label="Place directory"></aside>'
     +'<section id="live-feeds" class="live-feeds" aria-label="Latest trends"></section></div>';
