@@ -54,26 +54,26 @@ async function askWhy(topic, searchResults, synthesize) {
 
 test('a recent play-by-play fragment prompts a search for the game in progress at the selected time',async()=>{
   const {answer,opened,checked} = await askWhy('Cowboys',[[detail],[game,final]],sources=>{
-    const lead = sources.find(source=>source.excerpt===game.excerpt);
+    const lead = sources.find(source=>source.passages.some(part=>part.text.includes('Dallas Cowboys are playing')));
     if (!lead) return checkedClaims([{kind:'reported_context',statement:detail.excerpt,
-      support:[{sourceId:sources[0].sourceId,quote:detail.excerpt}]}]);
+      support:[{sourceId:sources[0].sourceId,passageId:1}]}]);
     return checkedClaims([{kind:'likely_trigger',
       statement:'The Cowboys are likely trending because Dallas is playing Seattle in an NFL game.',
-      support:[{sourceId:lead.sourceId,quote:game.excerpt}]}]);
+      support:lead.passages.map(({passageId})=>({sourceId:lead.sourceId,passageId}))}]);
   });
   assert.ok(opened.includes(game.url),'look beyond a fresh page whose body has only a secondary detail');
   assert.match(answer.answer.split('\n')[0],/Cowboys/i);
   assert.match(answer.answer.split('\n')[0],/Seattle|Seahawks/i);
   assert.match(answer.answer.split('\n')[0],/playing|game|matchup/i);
   assert.ok(answer.sources.some(source=>source.url===game.url));
-  assert.ok(checked.flat().every(source=>source.excerpt!==final.excerpt));
+  assert.ok(checked.flat().every(source=>source.passages.every(part=>!part.text.includes('overtime'))));
   assert.doesNotMatch(answer.answer,/overtime|38-35|one publisher reported/i);
 });
 
 test('a dated dispatch on a transit strike can explain the trend even if X News returns no story',async()=>{
   const {answer} = await askWhy('Harbour Transit',[[strike]],sources=>checkedClaims([{
     kind:'likely_trigger',statement:'Harbour Transit is likely trending because its workers went on strike, stopping bus service.',
-    support:[{sourceId:sources[0].sourceId,quote:strike.excerpt}]
+    support:sources[0].passages.map(({passageId})=>({sourceId:sources[0].sourceId,passageId}))
   }]));
   assert.equal(answer.researchStatus,'explained');
   assert.match(answer.answer,/Harbour Transit/i);
@@ -89,7 +89,7 @@ for (const outcome of ['unavailable','empty','unsupported']) {
       if (outcome==='unavailable') return {status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[]};
       if (outcome==='empty') return checkedClaims([]);
       return checkedClaims([{kind:'likely_trigger',statement:'The Cowboys may be trending because they won the game.',
-        support:[{sourceId:sources[0].sourceId,quote:detail.excerpt}]}]);
+        support:[{sourceId:sources[0].sourceId,passageId:1}]}]);
     });
     assert.notEqual(answer.researchStatus,'explained');
     assert.doesNotMatch(answer.answer,/all on the ground|30-10|four drives|won the game|one publisher reported/i);
@@ -113,21 +113,21 @@ test('an unrelated publisher story cannot establish a trend explanation by shari
     'The Mercury probe sent its first images from orbit.', '2026-12-08T04:00:00Z');
   const {answer,checked} = await askWhy('Mercury',[[brand,later]],sources=>checkedClaims([{
     kind:'likely_trigger',statement:'Mercury is likely trending because a probe sent its first images from orbit.',
-    support:[{sourceId:sources[0].sourceId,quote:brand.excerpt}]
+    support:[{sourceId:sources[0].sourceId,passageId:1}]
   }]));
   assert.notEqual(answer.researchStatus,'explained');
   assert.doesNotMatch(answer.answer,/probe|orbit|first images/i);
   assert.ok(answer.sources.every(source=>source.url!==later.url));
-  assert.ok(checked.flat().every(source=>source.excerpt!==later.excerpt));
+  assert.ok(checked.flat().every(source=>source.passages.every(part=>!part.text.includes('probe sent'))));
 });
 
 test('a spare response can recover a supported event from the same articles without another web search',async()=>{
   let attempts = 0;
   const {answer,opened} = await askWhy('Harbour Transit',[[strike]],sources=>{
     attempts++;
-    const claim = attempts===1 ? {kind:'reported_context',statement:'The strike is over.',support:[{sourceId:1,quote:'not in the report'}]} :
+    const claim = attempts===1 ? {kind:'reported_context',statement:'The strike is over.',support:[{sourceId:1,passageId:999}]} :
       {kind:'reported_context',statement:'Harbour Transit workers went on strike, stopping the city’s bus service.',
-        support:[{sourceId:sources[0].sourceId,quote:strike.excerpt}]};
+        support:sources[0].passages.map(({passageId})=>({sourceId:sources[0].sourceId,passageId}))};
     return checkedClaims([claim]);
   });
   assert.equal(attempts,2);

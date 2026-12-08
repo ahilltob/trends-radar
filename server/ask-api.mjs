@@ -5,6 +5,7 @@ import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget
 import { createAskUsage } from './ask-usage.mjs';
 import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
+import { searchNewsLeads } from './ask-news-leads.mjs';
 import { answerWithPostExcerpts, answerWithSavedXNews, answerWithXResearchFallback, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
 
 const maxBytes = 24 * 1024;
@@ -167,7 +168,7 @@ export async function sendAsk(request, response, {
           return regionalRead;
         };
         answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample, researchXWhy,
-          ...(researchXWhy && {searchXNews,loadRegionalPosts})});
+          ...(researchXWhy && {searchXNews,searchNewsLeads,loadRegionalPosts})});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';

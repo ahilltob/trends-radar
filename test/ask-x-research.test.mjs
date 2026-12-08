@@ -13,8 +13,8 @@ const followup = {...report,title:'Another transit notice',url:'https://local.ex
 const xPage = {...report,url:'https://x.com/transitagency/status/997',title:'Reposted item'};
 const discovered = (...pages)=>[{type:'web_search_call',status:'completed',action:{type:'search',sources:pages.map(({title,url})=>({title,url}))}}];
 const generated = (...claims)=>[{type:'message',role:'assistant',content:[{type:'output_text',text:JSON.stringify({claims})}]}];
-const pubSupport = {sourceId:1,quote:report.excerpt};
-const postSupport = {sourceId:2,quote:'SkyTrain service closure near Central Station'};
+const pubSupport = {sourceId:1,passageId:1};
+const postSupport = {sourceId:2,passageId:1};
 const cause = {kind:'likely_trigger',statement:'Discussion of the SkyTrain closure may have kept the term in view on December 7.',support:[pubSupport,postSupport]};
 const reported = {kind:'reported_context',statement:'SkyTrain service around Central Station closed December 7 for repairs.',support:[pubSupport]};
 
@@ -81,7 +81,7 @@ test('a model-generated ranking disclaimer cannot turn sampled posts into refere
 
 test('a mismatched, invented or post-only passage cannot establish the event',async()=>{
   const {answer}=await run({outputs:[discovered(report),generated(
-    {...cause,support:[pubSupport,{...postSupport,quote:'Never in this sample'}]},
+    {...cause,support:[pubSupport,{...postSupport,passageId:999}]},
     {...cause,support:[postSupport]},
     {kind:'reported_context',statement:'A train crashed.',support:[postSupport]})]});
   assert.equal(answer.researchStatus,'inconclusive');
@@ -94,8 +94,8 @@ test('sharing a person with a regional post cannot turn a publisher fact into a 
     posts:[{...sample.posts[0],text:'Narendra Modi answered questions about water distribution.'}]};
   const page={...report,title:'Report on the invitation',excerpt:'Narendra Modi accepted an invitation to a summit on December 7.'};
   const {answer}=await run({postSample,pages:[page],outputs:[discovered(page),generated({kind:'likely_trigger',
-    statement:'The summit likely drove the ranking.',support:[{sourceId:1,quote:page.excerpt},{sourceId:2,quote:postSample.posts[0].text}]},
-    {kind:'reported_context',statement:page.excerpt,support:[{sourceId:1,quote:page.excerpt}]})]});
+    statement:'The summit likely drove the ranking.',support:[{sourceId:1,passageId:1},{sourceId:2,passageId:1}]},
+    {kind:'reported_context',statement:page.excerpt,support:[{sourceId:1,passageId:1}]})]});
   assert.equal(answer.researchStatus,'context');
   assert.deepEqual(answer.sources.map(source=>source.url),[page.url]);
   assert.match(answer.answer,/accepted an invitation to a summit/);
@@ -185,7 +185,7 @@ for (const stage of ['search','reader']) {
         assert.equal(signal.aborted,false);
         assert.equal(request.tools,undefined);
         const {sources}=JSON.parse(request.input[0].content);
-        assert.equal(sources[0].excerpt,old.excerpt);
+        assert.equal(sources[0].passages[0].text,old.excerpt);
         return Response.json({status:'completed',output:generated({kind:'reported_context',
           statement:'The agency reported a closure near Central Station.',support:[pubSupport]})});
       },
@@ -239,7 +239,7 @@ test('a New York story can explain attention in Toronto without a single regiona
   const stages=[];
   const {answer,calls}=await run({postSample:empty,pages:[article],outputs:[discovered(article),generated(
     {kind:'likely_trigger',statement:'The New York subway closures may explain the attention.',support:[
-      {sourceId:1,quote:article.excerpt},{sourceId:2,quote:story.excerpt}]})],overrides:{
+      {sourceId:1,passageId:1},{sourceId:2,passageId:1}]})],overrides:{
     searchXNews:async args=>{stages.push('news'); assert.equal(args.topic,'Subway'); assert.equal(args.observedAt,observedAt);
       return {status:'matched',stories:[story,{...story,title:'Later outcome',updatedAt:'2026-12-08T02:00:00Z'}]};},
     loadRegionalPosts:async()=>{stages.push('posts');return {...empty,fetchedAt:observedAt};}
@@ -275,11 +275,23 @@ const rallyStory={title:'X News · Modi speech in Moga',url:'https://x.com/i/tre
 const visit={...followup,title:'Modi visit to Canada',excerpt:'His planned visit to Canada includes talks on the trade agreement.'};
 const lookupRally=async()=>({status:'matched',stories:[rallyStory]});
 
+test('an independent news index can supply a publisher dispatch when the model search finds no usable page',async()=>{
+  const story={...rallyStory,title:'X News · SkyTrain service disruption',excerpt:'SkyTrain service closed for repairs around Central Station.'};
+  const indexed={url:report.url,title:report.title,publishedAt:'2026-12-07T11:00:00Z'};
+  const {answer,opened}=await run({outputs:[discovered(),generated(reported)],pages:[report],overrides:{
+    searchXNews:async()=>({status:'matched',stories:[story]}),
+    searchNewsLeads:async({topic,observedAt:cutoff})=>{assert.equal(topic,'SkyTrain');assert.equal(cutoff,observedAt);return [indexed];}
+  }});
+  assert.deepEqual(opened.flat().map(page=>page.url),[report.url]);
+  assert.deepEqual(answer.sources,[{url:report.url,title:report.title}]);
+  assert.match(answer.answer,/SkyTrain service around Central Station closed/);
+});
+
 test('news citations cannot support claims about regional posts, including clauses joined to a real news event',async()=>{
   const mixed='Narendra Modi’s scheduled December 8 rally may be prompting attention, though the supplied Canadian posts also point to his planned visit to Canada.';
   const {answer,calls}=await run({postSample:{...modi,posts:[]},outputs:[discovered(rally),discovered(visit),generated(
-    {kind:'likely_trigger',statement:mixed,support:[{sourceId:1,quote:rally.excerpt},{sourceId:3,quote:rallyStory.excerpt}]},
-    {kind:'reported_context',statement:'Canadian posts describe a new election result.',support:[{sourceId:1,quote:rally.excerpt}]})],
+    {kind:'likely_trigger',statement:mixed,support:[{sourceId:1,passageId:1},{sourceId:3,passageId:1}]},
+    {kind:'reported_context',statement:'Canadian posts describe a new election result.',support:[{sourceId:1,passageId:1}]})],
     pages:[rally,visit],overrides:{searchXNews:lookupRally,loadRegionalPosts:async()=>modi}});
   assert.match(JSON.parse(calls[1].input[0].content).localAlternatives[0],/visit to Canada/);
   assert.equal(answer.researchStatus,'context');
@@ -290,11 +302,11 @@ test('news citations cannot support claims about regional posts, including claus
 
 test('an alternative story found from a regional clue can lead with a publisher citation when X News covers a competing event',async()=>{
   const {answer,calls}=await run({postSample:modi,pages:[rally,visit],outputs:[discovered(rally),discovered(visit),generated(
-    {kind:'reported_context',statement:visit.excerpt,support:[{sourceId:2,quote:visit.excerpt}]},
+    {kind:'reported_context',statement:visit.excerpt,support:[{sourceId:2,passageId:1}]},
     {kind:'likely_trigger',statement:'The planned visit may explain attention around the trade agreement.',support:[
-      {sourceId:2,quote:visit.excerpt},{sourceId:4,quote:modi.posts[0].text}]},
+      {sourceId:2,passageId:1},{sourceId:4,passageId:1}]},
     {kind:'likely_trigger',statement:'The farm rally in Moga may explain this trend.',support:[
-      {sourceId:1,quote:rally.excerpt},{sourceId:3,quote:rallyStory.excerpt}]})],
+      {sourceId:1,passageId:1},{sourceId:3,passageId:1}]})],
     overrides:{searchXNews:lookupRally}});
   assert.deepEqual(JSON.parse(calls[1].input[0].content).localAlternatives,[modi.posts[0].text]);
   assert.equal(answer.researchStatus,'context');
