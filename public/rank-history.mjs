@@ -29,19 +29,55 @@ export function rankAt(history, cursor) {
   return lo ? history[lo - 1] : null;
 }
 
-export async function loadRankHistory(topicId, readPage) {
+function waitForRankRetry(signal) {
+  signal?.throwIfAborted();
+  return new Promise((resolve,reject) => {
+    const retry = setTimeout(() => {
+      signal?.removeEventListener('abort', cancel);
+      resolve();
+    }, 750);
+    function cancel() {
+      clearTimeout(retry);
+      reject(signal.reason);
+    }
+    signal?.addEventListener('abort', cancel, {once:true});
+  });
+}
+
+export async function loadRankHistory(topicId, readPage, signal) {
   const feeds = [];
   const visited = new Set();
   let cursor;
-  do {
+  let retried = false;
+  for (;;) {
+    signal?.throwIfAborted();
     const query = new URLSearchParams({ topic: topicId });
     if (cursor) query.set('cursor', cursor);
-    const page = await readPage('/api/replay?' + query);
+    let page;
+    try {
+      page = await readPage('/api/replay?' + query);
+    } catch (error) {
+      const status = error?.status;
+      const oldCursor = cursor && status===400 && error.message==='Invalid replay cursor.';
+      const temporary = error instanceof TypeError || error?.name==='TimeoutError' ||
+        status===408 || status===429 || (status>=500 && status<600);
+      if (retried || signal?.aborted || (!temporary && !oldCursor)) throw error;
+      retried = true;
+      await waitForRankRetry(signal);
+      // Another server may reject the revision in the cursor. Start a fresh
+      // read so pages from the two revisions are never combined.
+      if (oldCursor) {
+        feeds.length = 0;
+        visited.clear();
+        cursor = undefined;
+      }
+      continue;
+    }
     if (page?.topicId !== topicId || !Array.isArray(page.feeds)) throw new Error('Invalid replay history.');
     for (const feed of page.feeds) feeds.push(feed);
     cursor = page.nextCursor;
-    if (cursor && visited.has(cursor)) throw new Error('Repeated replay history page.');
+    if (!cursor) return indexRankHistory(feeds);
+    if (visited.has(cursor)) throw new Error('Repeated replay history page.');
     visited.add(cursor);
-  } while (cursor);
-  return indexRankHistory(feeds);
+  }
 }

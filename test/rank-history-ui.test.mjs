@@ -40,3 +40,65 @@ test('paged history joins split feeds and keeps Google and X positions independe
   assert.equal(rankAt(index.get('CA'), Date.parse(at(15))).rank, null);
   assert.equal(rankAt(index.get('x-ca'), Date.parse(at(15))).rank, 10);
 });
+
+test('a temporary server failure retries the same history page and keeps earlier pages', async () => {
+  const cursors = [];
+  const first = {topicId:'topic',feeds:[{locationId:'CA',snapshots:[row(0,1,10)]}],nextCursor:'older:1'};
+  const final = {topicId:'topic',feeds:[{locationId:'x-ca',snapshots:[row(15,2,50)]}]};
+  const history = await loadRankHistory('topic', async path => {
+    const cursor = new URL(path,'https://radar.example').searchParams.get('cursor');
+    cursors.push(cursor);
+    if (!cursor) return first;
+    if (cursors.length === 2) throw Object.assign(new Error('Service unavailable'),{status:503});
+    return final;
+  });
+  assert.deepEqual(cursors,[null,'older:1','older:1']);
+  assert.equal(rankAt(history.get('CA'), Date.parse(at(0))).rank, 1);
+  assert.equal(rankAt(history.get('x-ca'), Date.parse(at(15))).rank, 2);
+});
+
+test('a rejected continuation restarts from page one without mixing revisions', async () => {
+  const cursors = [];
+  const history = await loadRankHistory('topic', async path => {
+    const cursor = new URL(path,'https://radar.example').searchParams.get('cursor');
+    cursors.push(cursor);
+    if (cursors.length === 1) return {
+      topicId:'topic',feeds:[{locationId:'CA',snapshots:[row(0,1,10)]}],nextCursor:'9:12'
+    };
+    if (cursor) throw Object.assign(new Error('Invalid replay cursor.'),{status:400});
+    return {topicId:'topic',feeds:[{locationId:'x-ca',snapshots:[row(15,2,50)]}]};
+  });
+  assert.deepEqual(cursors,[null,'9:12',null]);
+  assert.equal(history.has('CA'),false);
+  assert.equal(rankAt(history.get('x-ca'), Date.parse(at(15))).rank, 2);
+});
+
+test('a temporary failure gives up after one automatic retry', async () => {
+  let requests=0;
+  await assert.rejects(loadRankHistory('topic', async () => {
+    requests++;
+    throw new DOMException('The request timed out.','TimeoutError');
+  }),{name:'TimeoutError'});
+  assert.equal(requests,2);
+});
+
+test('closing a request during the retry delay prevents another fetch', async () => {
+  let requests=0;
+  const controller=new AbortController();
+  const pending=loadRankHistory('topic', async () => {
+    requests++;
+    setTimeout(() => controller.abort(),0);
+    throw new TypeError('Failed to fetch');
+  }, controller.signal);
+  await assert.rejects(pending,{name:'AbortError'});
+  assert.equal(requests,1);
+});
+
+test('a permanent history error is returned without retrying', async () => {
+  let requests=0;
+  await assert.rejects(loadRankHistory('topic', async () => {
+    requests++;
+    throw Object.assign(new Error('Unknown replay topic.'),{status:404});
+  }),{status:404});
+  assert.equal(requests,1);
+});

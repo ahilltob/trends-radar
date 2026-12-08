@@ -141,9 +141,13 @@ function modal(title,html) {
 }
 function closeDialog() { dialogVersion++; if($('dialog').open) $('dialog').close(); }
 async function readJson(response) {
-  if(!response.headers.get('content-type')?.includes('application/json')) throw new Error('The feed service returned an unreadable response. Please try again.');
-  const data=await response.json(); if(!response.ok) throw new Error(data.error || 'The request could not be completed.');
-  return data;
+  const json=response.headers.get('content-type')?.includes('application/json');
+  if(!response.ok) {
+    const data=json ? await response.json().catch(()=>null) : null;
+    throw Object.assign(new Error(data?.error || 'The request could not be completed.'),{status:response.status});
+  }
+  if(!json) throw new Error('The feed service returned an unreadable response. Please try again.');
+  return response.json();
 }
 function readApi(path, signal) {
   const timeout = AbortSignal.timeout(18_000);
@@ -166,13 +170,13 @@ async function readLiveReport() {
   })();
   try { return await reportRequest; } finally { reportRequest = null; }
 }
-function selectHistory() {
+function selectHistory(force=false) {
   if (!state.topicId) { currentHistory = null; return; }
   const key = state.data.mode + '|' + state.topicId;
   const cached = rankCache.get(key);
   const revision = isSample() ? 'sample' : rankRevision;
   const through = feedEnd;
-  if (cached && (cached.revision === revision || cached.pending)) { currentHistory = cached; return; }
+  if (cached && (cached.pending || (!force && cached.revision === revision))) { currentHistory = cached; return; }
   // Keep existing, timestamped frames usable while a newer journal page loads.
   const entry = { revision, index: cached?.index, through: cached?.through ?? -Infinity, error: false };
   currentHistory = entry;
@@ -191,14 +195,15 @@ function selectHistory() {
   }
   entry.pending = true;
   entry.controller = new AbortController();
-  loadRankHistory(state.topicId, path => readApi(path, entry.controller.signal))
+  const signal = entry.controller.signal;
+  loadRankHistory(state.topicId, path => readApi(path, signal), signal)
     .then(index => { entry.index = index; entry.through = through; })
     .catch(() => { entry.error = true; })
     .finally(() => {
       entry.pending = false;
       if (currentHistory !== entry || state.view !== 'replay') return;
-      if (entry.error) pause();
-      if (entry.revision !== rankRevision) selectHistory();
+      if (entry.error && !historyAt(state.now)) pause();
+      if (!entry.error && entry.revision !== rankRevision) selectHistory();
       renderFrame();
       renderPlay();
       if (state.playing) startClock();
@@ -427,7 +432,11 @@ function renderFrame(){
   renderMap($('map'),{mode:'replay',locations:places,activeIds,newestIds,rankById,source:state.source,selectedId:state.selectedId,onSelect:id=>selectPlace(id),view:state.country});
   updateMapLoading();
   if (outside) $('map-count').textContent=outside;
-  else if (currentHistory?.error) $('map-count').innerHTML='Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
+  else if (currentHistory?.error) {
+    $('map-count').innerHTML=history
+      ? 'Showing saved positions · <button type="button" class="text-btn" data-rank-retry>Retry update</button>'
+      : 'Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
+  }
   else if (collectedMapLoad || (currentHistory && !history)) $('map-count').textContent='Loading positions…';
   else $('map-count').textContent=state.source==='both' ? googleCount+' Google · '+(activeIds.size-googleCount)+' X'
     : activeIds.size+' '+(activeIds.size===1?'feed':'feeds')+' listing this topic';
@@ -723,7 +732,7 @@ $('story-list').onclick=e=>{
 };
 $('map-count').onclick=e=>{
   if (!e.target.closest('[data-rank-retry]')) return;
-  rankCache.delete(state.data.mode+'|'+state.topicId);
+  selectHistory(true);
   render();
 };
 $('sightings').onclick=e=>{const b=e.target.closest('[data-place]');if(b)selectPlace(b.dataset.place,true);};
