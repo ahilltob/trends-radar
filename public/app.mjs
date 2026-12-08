@@ -1,5 +1,5 @@
 import { icon, stampIcons } from './icons.mjs';
-import { SAMPLE, SAMPLE_POSTS, sampleRankHistory } from './sample.mjs';
+import { SAMPLE, samplePostsForPlace, sampleRankHistory } from './sample.mjs';
 import { mountLive } from './live.mjs';
 import { renderMap, zoomMap, resetMap, focusMap } from './map.mjs';
 import { indexRankHistory, loadRankHistory, rankAt } from './rank-history.mjs';
@@ -9,8 +9,8 @@ import { unpackLiveReport } from './observation-wire.mjs';
 import { mountNews, headlineExpiry } from './news.mjs';
 import { mountAsk } from './ask-ui.mjs';
 import { mountFeedNotice } from './feed-notice.mjs';
-import { trendContext, xPostsPath } from './trend-context.mjs';
-import { emptyPostDescription, postScopeDescription, postTimeLabel, postWindowLabel } from './x-post-display.mjs';
+import { trendContext, xPostsPath, xRankingPlace } from './trend-context.mjs';
+import { emptyPostDescription, postAreaLabel, postScopeDescription, postTimeLabel, postWindowLabel } from './x-post-display.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -474,20 +474,22 @@ async function viewPosts(topicId){
   const version=modal(context.topicTitle,'<p>Loading posts…</p>');
   try{
       const data=sample
-      ? {posts:(SAMPLE_POSTS[topicId] || []).filter(post=>post.createdAt <= (context.observedAt || context.asOf))}
+      ? {posts:samplePostsForPlace(topicId, context.postPlaceId || context.placeId || context.country, context.observedAt || context.asOf)}
       : await readApi(xPostsPath(context));
     if(dialogVersion!==version)return;
       const range=postWindowLabel(data.window);
-      const intro=sample?'Fictional sample X posts.':postScopeDescription(data.searchScope)+(range?' The selected window was '+range+'.':'');
+      const samplePlace=context.postPlaceName || context.placeName || context.country;
+      const intro=sample ? 'Fictional sample X posts'+(samplePlace?' tagged in '+postAreaLabel(samplePlace):'')+'.' :
+        postScopeDescription(data.searchScope,data.postRegion)+(range?' The selected window was '+range+'.':'');
       const cards=data.posts.map(post=>{
       const url=/^https:\/\/x\.com\/i\/web\/status\/\d+$/.test(post.url||'')?post.url:null;
       const handle=post.username?'@'+post.username.replace(/^@/,''):'';
         const posted=postTimeLabel(post.createdAt);
-      const byline=[handle,posted].filter(Boolean).join(' · ');
+      const byline=[handle,posted,post.place?.full_name || post.place?.name].filter(Boolean).join(' · ');
       return '<article class="post-card"><b>'+esc(post.author || 'X user')+'</b><small>'+esc(byline)+'</small>'
         +'<p>'+esc(post.text)+'</p>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open on X</a>':'')+'</article>';
     }).join('');
-      const empty=sample?'There are no fictional example posts for this selection.':emptyPostDescription(data,context.mode);
+      const empty=sample?'No fictional example posts'+(samplePlace?' are tagged in '+postAreaLabel(samplePlace):' are available')+' for this trend.':emptyPostDescription(data,context.mode);
       $('dialog-content').innerHTML=cards?'<p>'+esc(intro)+'</p>'+cards:'<p>'+esc(empty)+'</p>';
   }catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>';}
   if(dialogVersion===version && state.view==='live'){
@@ -655,15 +657,20 @@ $('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.se
   }
   focusMap($('map'),loc);
 }};
-function selectedTrendContext(topicId, source) {
+function selectedTrendContext(topicId, selectedSource) {
   const replay = state.view === 'replay';
-  const place = replay ? locationIndex.get(state.selectedId) : state.view === 'live' ? liveController.selectedPlace() : null;
-  const country = place?.country || (replay && state.country !== 'all' ? state.country : null);
+  const source = selectedSource || (replay ? state.source : 'both');
+  const selected = replay ? locationIndex.get(state.selectedId) : state.view === 'live' ? liveController.selectedPlace() : null;
+  const country = selected?.country || (replay && state.country !== 'all' ? state.country : null);
   const topic = reportIndex.topics.get(topicId || (replay ? state.topicId : null));
+  let place = selected;
+  if (source === 'x' && topic && selected) {
+    place = replay ? xRankingPlace(selected,locationIndex.get('x-'+country.toLowerCase())) : liveController.selectedRankingPlace(source);
+  }
   const asOf = replay ? state.now : isSample() ? Date.parse(SAMPLE.end) : Date.now();
   return trendContext({
-    mode:replay ? 'replay' : 'live', source:source || (replay ? state.source : 'both'),
-    topic, place, country, asOf, latestFeeds:state.data.latestFeeds, rank:replay && rankById.get(place?.id)
+    mode:replay ? 'replay' : 'live', source,
+    topic, place, postPlace:selected, country, asOf, latestFeeds:state.data.latestFeeds, rank:replay && rankById.get(place?.id)
   });
 }
 function openAsk(topicId, source, question) {

@@ -18,7 +18,7 @@ Google regions fill their province, territory, state, or district. Circles mark 
 
 Open **Ask Trends Radar** and type a question, or click **Why?** beside a topic in Live. Try “What's trending in Canada?” or “Where did this topic appear first?” You can ask follow-ups and open the numbered sources to inspect a headline or see a feed on the map.
 
-On a live X trend, **Why?** reads the posts you can open by clicking the trend title. It uses clues from those posts to search for reporting around the time the trend appeared. The answer explains what the sources support, links to the evidence, and says when the reason for the spike is still unclear. On a Google trend, follow-ups can use publisher passages and a verified web explanation can be reused for 30 minutes for the same ongoing trend in the same feed.
+On a live X trend, **Why?** starts with X News and checks reporting available around the selected time. It searches for the topic wherever the story happened. Posts tagged in the selected region can help connect a story to the discussion. The answer links to the evidence and says when the reason for the spike is still unclear. On a Google trend, follow-ups can use publisher passages and a verified web explanation can be reused for 30 minutes for the same ongoing trend in the same feed.
 
 For the offline walkthrough, open the moon-mission replay in **Overlay**. Pause at **8:45 a.m. ET** and ask “Where has it shown up?” Florida Google appears. At **9:05 a.m. ET**, ask again. Miami X appears too. All answers in the offline walkthrough use the fictional sample.
 
@@ -96,7 +96,9 @@ Restart the server after changing these settings. **Feed status** reports collec
 
 The server saves successful and failed polls in daily journals under **.radar-data/**. Leave it running to build local history. Live shows the latest successful list, its collection time, and any later collection failure. A successful empty list is recorded separately from a failed poll. The browser refreshes collected data from the local server every 30 seconds.
 
-Opening Live, selecting a place, and replaying a story use saved snapshots. Clicking **Why?** on a live X trend can fetch and save up to ten public posts mentioning the trend during its time window. Clicking the title opens the same posts. The map location tells you where the topic ranked. The authors can be anywhere. Older searches used Canada and U.S. geotags. A live click can search again if that older search was empty. Replay shows only examples already saved by the selected time.
+Opening Live, selecting a place, and replaying a story use saved snapshots. With paid X reads enabled, **Why?** can look up matching X News stories and fetch up to ten posts tagged in the selected region. Clicking the trend title opens the same regional post sample. A geotag identifies the place attached to a post. People can discuss a trend without tagging their location, so a regional search can be empty. On province and state pages, the X list shows its national ranking while the post search uses the selected province or state. Replay uses regional examples already saved by the selected time.
+
+For a province or state, the app checks the place on up to ten country-tagged search results and keeps the ones it can locate in that subdivision. An empty sample means none of the checked results had a matching place.
 
 ### Alternative Node hosting
 

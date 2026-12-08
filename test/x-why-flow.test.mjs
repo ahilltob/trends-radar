@@ -22,7 +22,7 @@ async function invoke(app, url, body) {
 
 for (const [first, oldEmpty] of [['Why?', false], ['posts', false], ['Why?', true]]) {
   const scenario = oldEmpty ? ' after an empty geotagged search' : ' on a new trend';
-  test(first + scenario + ' saves the same posts for both actions across a restart', async t => {
+  test(first + scenario + ' reuses regional posts across a restart while research is disabled', async t => {
     const directory = await mkdtemp(path.join(tmpdir(), 'radar-x-why-'));
     t.after(() => rm(directory, {recursive:true, force:true}));
     const observedAt = new Date(Date.now() - 3 * 60_000).toISOString();
@@ -31,7 +31,8 @@ for (const [first, oldEmpty] of [['Why?', false], ['posts', false], ['Why?', tru
     const id = topicId(title);
     const sample = {id:'12345', author:'Example reporter', username:'fixture', createdAt,
       text:'#StationUpdate The platform reopened after crews finished repairs.',
-      url:'https://x.com/i/web/status/12345'};
+      url:'https://x.com/i/web/status/12345',
+      place:{id:'geo-to',country_code:'CA',name:'Toronto',full_name:'Toronto, Ontario',place_type:'city'}};
     const fetchPosts = t.mock.fn(async () => [sample]);
     const options = {env:{X_PAID_COLLECTION_ENABLED:'true', X_BEARER_TOKEN:'test'},
       xClient:{fetchPosts}, googleLocations:[]};
@@ -52,11 +53,13 @@ for (const [first, oldEmpty] of [['Why?', false], ['posts', false], ['Why?', tru
     app = await createRadarServer({...options, store:new RadarStore(directory)});
     t.after(() => app.close());
     const after = await (first === 'Why?' ? posts(app) : ask(app));
+    const answer = await ask(app);
     assert.equal(before.status, 200);
     assert.equal(after.status, 200);
     assert.equal(fetchPosts.mock.callCount(), 1);
-    const [answer, drawer] = first === 'Why?' ? [before.body, after.body] : [after.body, before.body];
+    const drawer = first === 'Why?' ? after.body : before.body;
     assert.deepEqual(drawer.posts.map(post => post.id), [sample.id]);
-    assert.ok(answer.sources.some(source => source.url === sample.url));
+    if (first === 'Why?') assert.ok(before.body.sources.every(source => !source.url));
+    assert.ok(answer.body.sources.some(source => source.url === sample.url));
   });
 }

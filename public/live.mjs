@@ -2,6 +2,8 @@ import {icon} from './icons.mjs';
 import {renderMap, zoomMap, resetMap} from './map.mjs';
 import {buildPlaceIndex} from './places.mjs';
 import {cityInterestUrl,cityInterestSuggestions} from './explore.mjs';
+import {xRankingPlace} from './trend-context.mjs';
+import {postAreaLabel} from './x-post-display.mjs';
 
 const types = {country:'Country', province:'Province', territory:'Territory', state:'State', district:'District', metro:'U.S. metro', city:'City'};
 const sources = {google:'Google Trends', x:'X Trends'};
@@ -49,6 +51,7 @@ export function mountLive(container, {data, onReplay, onPosts, onAsk}) {
   const directory = container.querySelector('#live-directory');
   const feeds = container.querySelector('#live-feeds');
   const current = () => index.byId.get(selectedId);
+  const rankingPlace = (place, source) => source === 'x' ? xRankingPlace(place,index.byId.get(place?.country)) : place;
   const parentOf = place => index.byId.get(viaParent) || index.byId.get(place.parentId);
   const snapshot = (place, source) => snapshots.get(source+'|'+place.feeds[source]?.id);
 
@@ -168,8 +171,10 @@ export function mountLive(container, {data, onReplay, onPosts, onAsk}) {
       +'<button type="button" class="trend-ask" data-ask-topic="'+id+'" data-source="'+source+'" title="Why is this trending?" aria-label="Why is '+name+' trending?">Why?</button>'
       +'<button class="trend-replay" data-replay-topic="'+id+'" data-source="'+source+'" title="Replay '+name+'" aria-label="Replay '+name+'">'+icon('play',13)+'</button></li>';
   }
-  function feedCard(place, source) {
-    const scope=place.feeds[source] ? place.name+' · '+types[place.kind] : source==='x'?'City-level coverage':'Regional coverage';
+  function feedCard(selected, source) {
+    const place=rankingPlace(selected,source);
+    const scope=place!==selected ? place.name+' ranking · Posts tagged in '+postAreaLabel(selected.name) :
+      place.feeds[source] ? place.name+' · '+types[place.kind] : source==='x'?'City-level coverage':'Regional coverage';
     const heading='<div class="feed-head"><span class="provider-mark">'+icon(source,20)+'</span><div><h3>'+sources[source]+'</h3><span class="feed-scope">'+text(scope)+'</span></div></div>';
     let body;
     if (!place.feeds[source]) body=uncovered(place,source);
@@ -188,7 +193,8 @@ export function mountLive(container, {data, onReplay, onPosts, onAsk}) {
   function renderFeeds(place) {
     feeds.hidden=!place;
     if(!place) {feeds.replaceChildren(); return;}
-    feeds.innerHTML='<div class="live-results-head"><h2>Latest trends in '+text(place.name)+'</h2><span class="scope-tag">'+text(types[place.kind])+'</span></div>'
+    const title=rankingPlace(place,'x')===place ? 'Latest trends in ' : 'Trend feeds for ';
+    feeds.innerHTML='<div class="live-results-head"><h2>'+title+text(place.name)+'</h2><span class="scope-tag">'+text(types[place.kind])+'</span></div>'
       +'<div class="live-feed-grid">'+Object.keys(sources).map(source=>feedCard(place,source)).join('')+'</div>';
   }
   function renderMapLegend(level) {
@@ -295,5 +301,5 @@ export function mountLive(container, {data, onReplay, onPosts, onAsk}) {
     list.innerHTML=listEntries(current());list.scrollTop=0;
   });
   refreshIndex(data);render();
-  return {update,updateStatus,reset,openPlace,selectedPlace:current};
+  return {update,updateStatus,reset,openPlace,selectedPlace:current,selectedRankingPlace:source=>rankingPlace(current(),source)};
 }

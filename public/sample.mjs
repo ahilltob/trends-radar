@@ -232,35 +232,43 @@ export const SAMPLE = {
 // with no profile or post URLs and no connection to real social accounts.
 const excerpts = {
   aurora: [
-    ['09:04', 'The camera picked up the green before I could see it with my eyes.'],
-    ['11:12', 'Our whole group chat is comparing northern lights photos this morning.'],
-    ['13:06', 'That purple band above the trees was my favourite part of the display.'],
+    ['09:04', 'x-edmonton', 'The camera picked up the green before I could see it with my eyes.'],
+    ['11:12', 'x-seattle', 'Our whole group chat is comparing northern lights photos this morning.'],
+    ['13:06', 'x-toronto', 'That purple band above the trees was my favourite part of the display.'],
   ],
   soccer: [
-    ['09:09', 'I drew out the groups on paper and suddenly every match feels essential.'],
-    ['11:07', 'We are already comparing routes between the host cities.'],
-    ['13:18', 'Everyone at lunch has a different group they want to watch.'],
+    ['09:09', 'x-los-angeles', 'I drew out the groups on paper and suddenly every match feels essential.'],
+    ['11:07', 'x-toronto', 'We are already comparing routes between the host cities.'],
+    ['13:18', 'x-vancouver', 'Everyone at lunch has a different group they want to watch.'],
   ],
   moon: [
-    ['09:05', 'The view of the Moon from the livestream has taken over our break room.'],
-    ['11:02', 'I pulled out my old Moon atlas to follow the mission discussion.'],
-    ['13:08', 'My favourite part was seeing the craters labelled on the lunar map.'],
+    ['09:05', 'x-miami', 'The view of the Moon from the livestream has taken over our break room.'],
+    ['11:02', 'x-washington-dc', 'I pulled out my old Moon atlas to follow the mission discussion.'],
+    ['13:08', 'x-ottawa', 'My favourite part was seeing the craters labelled on the lunar map.'],
   ],
   storm: [
-    ['08:14', 'The snow has covered the tracks I made on the way to the bus stop.'],
-    ['10:08', 'The view down our street looks completely different this morning.'],
-    ['13:16', 'The neighbourhood chat has become a collection of snowy window photos.'],
+    ['08:14', 'x-ottawa', 'The snow has covered the tracks I made on the way to the bus stop.'],
+    ['10:08', 'x-toronto', 'The view down our street looks completely different this morning.'],
+    ['13:16', 'x-new-york-city', 'The neighbourhood chat has become a collection of snowy window photos.'],
   ],
   film: [
-    ['09:11', 'I did not expect that second weekend to be so busy at the theatre.'],
-    ['11:21', 'The late showing was still full when the credits rolled.'],
-    ['13:09', 'Comparing box office predictions with the friends I saw the film with.'],
+    ['09:11', 'x-new-york-city', 'I did not expect that second weekend to be so busy at the theatre.'],
+    ['11:21', 'x-los-angeles', 'The late showing was still full when the credits rolled.'],
+    ['13:09', 'x-toronto', 'Comparing box office predictions with the friends I saw the film with.'],
   ],
 };
 export const SAMPLE_POSTS = Object.fromEntries(Object.entries(excerpts).map(([topicId, rows]) => [
-  topicId, rows.map(([clock, text], i) => ({
+  topicId, rows.map(([clock, placeId, text], i) => ({
     id: 'sample-' + topicId + '-' + (i + 1),
     author: 'Sample contributor ' + (i + 1), username: 'sample_' + (i + 1),
-    text, createdAt: at(clock),
+    placeId, text, createdAt: at(clock),
   })),
 ]));
+
+export function samplePostsForPlace(topicId, placeId, cutoff) {
+  const selected = placeId === 'x-ca' ? 'CA' : placeId === 'x-us' ? 'US' : placeId;
+  return (SAMPLE_POSTS[topicId] || []).filter(post => {
+    const region = CITY_REGIONS[post.placeId];
+    return post.createdAt <= cutoff && (!selected || selected === post.placeId || selected === region || selected === region?.slice(0,2));
+  });
+}

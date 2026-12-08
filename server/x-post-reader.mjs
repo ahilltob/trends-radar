@@ -2,6 +2,8 @@ import { createHash } from 'node:crypto';
 import { decodeXml } from './rss.mjs';
 import { topicId as canonicalId } from './store.mjs';
 import { fetchCachedXPosts } from './x-post-cache.mjs';
+import { xPostRegion } from './x.mjs';
+import { matchesRegionalPlace, regionalPostQuery } from './x-post-geo.mjs';
 
 const hour = 3_600_000;
 const day = 24 * hour;
@@ -38,15 +40,15 @@ function localEpisode(store,id,location,until,exact) {
   return best;
 }
 
-function postsInWindow(batch, start, end) {
+function postsInWindow(batch, start, end, region) {
   return batch.posts.filter(post => {
     const time = Date.parse(post?.createdAt);
-    return Number.isFinite(time) && time >= start && time <= end;
+    return Number.isFinite(time) && time >= start && time <= end && matchesRegionalPlace(post.place,region);
   }).slice(0,10);
 }
 
-function datedPosts(batch, start, end) {
-  return postsInWindow(batch,start,end).map(post => typeof post.text === 'string'
+function datedPosts(batch, start, end, region) {
+  return postsInWindow(batch,start,end,region).map(post => typeof post.text === 'string'
     ? {...post, text:decodeXml(post.text)} : post);
 }
 
@@ -83,8 +85,14 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     return rpc('resolve_trends_radar_x_post_episode',{p_titles:aliases,p_location:location,p_until:iso(until),p_exact:exact});
   }
 
-  async function collect(key,title,window) {
-    const fetchPosts = async () => postsInWindow({posts:await xClient.fetchPosts(title,window)}, Date.parse(window.start),Date.parse(window.end));
+  function readBatches(keys) {
+    return store.externalScheduler ? rpc('read_trends_radar_saved_x_posts',{p_keys:keys})
+      : Object.fromEntries(keys.map(k=>[k,localPosts.get(k)]));
+  }
+
+  async function collect(key,title,window,region) {
+    const fetchPosts = async () => postsInWindow({posts:await xClient.fetchPosts(title,window,region)},
+      Date.parse(window.start),Date.parse(window.end),region);
     if (store.externalScheduler) {
       return fetchCachedXPosts({topicId:key,title,fetchPosts,request:store.request,token:env.RADAR_X_CACHE_TOKEN});
     }
@@ -101,7 +109,7 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     return {...await pending.get(key),cached};
   }
 
-  return async function readXPosts(id, {placeId,observedAt,asOf,mode='live',savedOnly=false,onEpisode}={}) {
+  return async function readXPosts(id, {placeId,postPlaceId,observedAt,asOf,mode='live',savedOnly=false,onEpisode,signal}={}) {
     const clock = now();
     const replay = mode === 'replay';
     const readOnly = savedOnly || replay;
@@ -119,38 +127,24 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     const episode = await resolve(id,location,until,Boolean(observedAt));
     if (!episode || canonicalId(episode.title) !== id) throw fail('This topic has no collected X trend at the selected place and time.',404);
     const {title,observedAt:stamp,runStartedAt,locationId} = episode;
+    const region = xPostRegion(locationId,postPlaceId);
+    if (!region) throw fail('Select a post region within the selected X trend feed.',400);
+    const postRegion = {id:region.kind === 'country' ? region.country : region.id,
+      name:region.name,kind:region.kind,country:region.country};
     const end = instant(stamp), run = instant(runStartedAt);
     const start = run - hour;
     const window = {start:iso(start),end:iso(end)};
-    const result = {title,locationId,observedAt:stamp,runStartedAt,window};
+    const result = {title,locationId,observedAt:stamp,runStartedAt,window,searchScope:'regional',postRegion};
     // A failed post lookup still leaves Ask a verified topic, feed and search window.
     onEpisode?.(result);
-    const episodeHash = createHash('sha256').update(JSON.stringify([id,locationId,runStartedAt])).digest('hex');
-    const key = 'live-public_'+episodeHash;
-    const regionalKey = 'live-episode_'+episodeHash;
-    const keys = [key,regionalKey,id];
-    const batches = store.externalScheduler
-      ? await rpc('read_trends_radar_saved_x_posts',{p_keys:keys})
-      : Object.fromEntries(keys.map(k=>[k,localPosts.get(k)]));
+    const episodeIds = [id,locationId,runStartedAt];
+    const key = 'live-geo_'+createHash('sha256').update(JSON.stringify([...episodeIds,postRegion.id])).digest('hex');
+    const batch = (await readBatches([key]))[key];
     const ready = batch => Array.isArray(batch?.posts) && Number.isFinite(Date.parse(batch.fetchedAt)) &&
       (!replay || Date.parse(batch.fetchedAt) <= cutoff);
-    let empty = {...result,searchScope:null,posts:[],fetchedAt:null,cached:false};
-    for (const [cacheKey,searchScope] of [[key,'public'],[regionalKey,'geotagged-ca-us']]) {
-      const batch = batches[cacheKey];
-      if (!ready(batch)) continue;
-      const cached = {...result,searchScope,posts:datedPosts(batch,start,end),fetchedAt:batch.fetchedAt,cached:true};
-      if (cached.posts.length) return cached;
-      if (!empty.cached) empty = cached;
-    }
-    // Older topic-wide batches were geotagged recent searches. Only posts actually
-    // published around this episode can qualify; an old empty search proves nothing.
-    const legacy = batches[id];
-    if (ready(legacy) && Date.parse(legacy.fetchedAt) >= run && Date.parse(legacy.fetchedAt) <= end+hour) {
-      const posts = datedPosts(legacy,start,end);
-      if (posts.length) return {...result,searchScope:'geotagged-ca-us',posts,fetchedAt:legacy.fetchedAt,cached:true};
-    }
-    if (readOnly || empty.searchScope === 'public') return empty;
-    if (empty.cached && (!paidEnabled(env) || !env.X_BEARER_TOKEN?.trim())) return empty;
+    if (ready(batch)) return {...result,posts:datedPosts(batch,start,end,region),fetchedAt:batch.fetchedAt,cached:true};
+    const empty = {...result,posts:[],fetchedAt:null,cached:false};
+    if (readOnly) return empty;
     if (!paidEnabled(env)) throw fail('Paid X collection is off.',503);
     if (!env.X_BEARER_TOKEN?.trim()) throw fail('The X bearer token is missing.',503);
     if (end < clock-7*day+60_000) return empty;
@@ -159,10 +153,15 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
       const latest = await resolve(id,locationId,clock,false);
       if (!latest?.current || latest.runStartedAt !== runStartedAt) return empty;
     }
-    checkPriorClaim(batches[regionalKey],clock);
-    checkPriorClaim(legacy,clock);
+    // A new geographic sample cannot reuse old worldwide / two-country posts.
+    // Check those old claims before dispatch, respecting the RPC's three-key limit.
+    const oldHash = createHash('sha256').update(JSON.stringify(episodeIds)).digest('hex');
+    const previous = await readBatches(['live-public_'+oldHash,'live-episode_'+oldHash,id]);
+    for (const entry of Object.values(previous)) checkPriorClaim(entry,clock);
+    signal?.throwIfAborted();
     const searchWindow = {start:iso(Math.max(start,clock-7*day+60_000)),end:iso(Math.min(end,clock-15_000))};
-    const found = await collect(key,title,searchWindow);
-    return {...result,searchScope:'public',...found,posts:datedPosts(found,start,end)};
+    regionalPostQuery(title,region); // Reject an oversized query before recording a paid claim.
+    const found = await collect(key,title,searchWindow,region);
+    return {...result,...found,posts:datedPosts(found,start,end,region)};
   };
 }

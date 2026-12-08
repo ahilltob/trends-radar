@@ -79,6 +79,7 @@ async function parseBody(request, readerToken) {
     context.observedAt = new Date(map.observedAt).toISOString();
   }
   for (const field of ['topicId', 'topicTitle', 'placeId', 'placeName', 'country']) context[field] = textField(map[field], 512);
+  if (context.source === 'x' && map.postPlaceId != null) context.postPlaceId = textField(map.postPlaceId,80,true);
   const history = body.history ?? [];
   if (!Array.isArray(history) || history.length > 8) throw bad('Conversation is too long.');
   const priorResearch = readResearchToken(token,context,readerToken);
@@ -89,7 +90,8 @@ async function parseBody(request, readerToken) {
 }
 
 export async function sendAsk(request, response, {
-  store, env, readNews, readXPosts, googleLocations, reserve = reserveAskBudget, settle = settleAskBudget, run = runAskAgent
+  store, env, readNews, readXPosts, searchXNews, googleLocations,
+  reserve = reserveAskBudget, settle = settleAskBudget, run = runAskAgent
 }) {
   const reply = (status, value) => {
     response.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'});
@@ -114,7 +116,10 @@ export async function sendAsk(request, response, {
     const overview = asksForPostOverview(input.question);
     const xDetail = input.context.source === 'x' && !input.savedOnly && !overview &&
       !/\b(?:tweets?|posts?)\b/iu.test(input.question) && isTopicDetail(input.question,input.context,input.priorResearch);
-    const postSample = !xDetail && isXPostQuestion(input) ? await loadAskPostSample(input,readXPosts) : null;
+    // Resolve the ranking and check for a saved regional batch without spending
+    // on posts. The researcher starts with X News after the allowance is reserved.
+    let postSample = !xDetail && isXPostQuestion(input)
+      ? await loadAskPostSample({...input,savedOnly:input.savedOnly || overview},readXPosts) : null;
     const researchXWhy = Boolean(postSample && overview && input.context.mode === 'live' && !input.savedOnly);
     if (researchXWhy && !postSample.observation) return reply(200,answerWithXResearchFallback(postSample,input.context));
     if (postSample && !researchXWhy && (input.savedOnly || !postSample.posts.some(post=>post.substantive))) {
@@ -147,7 +152,19 @@ export async function sendAsk(request, response, {
       const usage = createAskUsage();
       let answer;
       try {
-        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample, researchXWhy});
+        let regionalRead;
+        const loadRegionalPosts = ({signal} = {}) => {
+          if (signal?.aborted || postSample.fetchedAt) return Promise.resolve(postSample);
+          const snapshot = {...input.context,observedAt:postSample.observation.observedAt};
+          regionalRead ??= loadAskPostSample({...input,context:snapshot},readXPosts,signal).then(sample=>{
+            if (sample.observation?.observedAt === postSample.observation?.observedAt &&
+                sample.observation?.locationId === postSample.observation?.locationId) postSample = sample;
+            return postSample;
+          });
+          return regionalRead;
+        };
+        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample, researchXWhy,
+          ...(researchXWhy && {searchXNews,loadRegionalPosts})});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';

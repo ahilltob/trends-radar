@@ -19,6 +19,9 @@ function scopeBytes(context) {
   const scope = [domain, context.mode, context.source, label(context.country),
     context.placeId || '', label(context.placeName), context.topicId || '', label(context.topicTitle)];
   if (context.source === 'x' && context.observedAt) scope.push(context.observedAt);
+  if (context.source === 'x' && context.postPlaceId && context.postPlaceId !== context.placeId) {
+    scope.push(['postPlaceId',context.postPlaceId]);
+  }
   return Buffer.from(JSON.stringify(scope));
 }
 

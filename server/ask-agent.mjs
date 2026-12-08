@@ -407,14 +407,14 @@ export function withFeedObservation(explanation, feed, researchContext) {
 }
 
 export async function runAskAgent({ question, context, history = [], lookup, apiKey, fetchImpl = fetch, readPages = readAskPages,
-  publisherPages = readPublisherContext, signal, usage, priorResearch, episode, postSample, researchXWhy, savedOnly = false }) {
+  publisherPages = readPublisherContext, signal, usage, priorResearch, episode, postSample, researchXWhy, searchXNews, loadRegionalPosts, savedOnly = false }) {
   if (!apiKey || typeof lookup !== 'function' || !['live','replay'].includes(context?.mode)) throw new Error('Live AI research is unavailable.');
   const endsAt = Date.now() + ASK_LIMITS.timeoutMs;
   const deadline = AbortSignal.timeout(ASK_LIMITS.timeoutMs);
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (postSample) {
     if (context.mode === 'live' && context.source === 'x' && !savedOnly && (researchXWhy ?? asksForPostOverview(question))) {
-      return researchXTrend({sample:postSample,selected:mapContext(context),readPages,webLeads,uniquePages,stop,endsAt,
+      return researchXTrend({sample:postSample,selected:mapContext(context),searchXNews,loadRegionalPosts,readPages,webLeads,uniquePages,stop,endsAt,
         webActions:ASK_LIMITS.webActions,ask:(params,stage,signal=stop)=>askOpenAI(fetchImpl,apiKey,params,signal,stage,usage)});
     }
     const output = await askOpenAI(fetchImpl,apiKey,postSummaryRequest({question,history},postSample),stop,'X post summary',usage);

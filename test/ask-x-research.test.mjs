@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { ASK_LIMITS, runAskAgent } from '../server/ask-agent.mjs';
 
 const observedAt = '2026-12-08T01:00:00Z', runStartedAt = '2026-12-07T00:00:00Z';
-const sample = {title:'SkyTrain',searchScope:'public',observation:{title:'SkyTrain',observedAt,runStartedAt,locationId:'x-ca',rank:3},
+const sample = {title:'SkyTrain',searchScope:'regional',observation:{title:'SkyTrain',observedAt,runStartedAt,locationId:'x-ca',rank:3},
   window:{start:'2026-12-07T19:00:00Z',end:observedAt},
   posts:[{id:'123',username:'commuter',createdAt:'2026-12-07T21:30:00Z',text:'SkyTrain service closure near Central Station again!',substantive:true}]};
 const report = {title:'Transit agency update',url:'https://transit.example/updates/closure',publishedAt:'2026-12-07T20:00:00Z',
@@ -32,15 +32,15 @@ async function run({postSample=sample,outputs,pages=[report],overrides={}}) {
   return {answer,calls,opened};
 }
 
-test('live X Why searches independent local news and post clues, then cites read publisher and sampled post',async()=>{
+test('live X Why searches for news about the topic worldwide, then cites a read publisher and regional post',async()=>{
   const {answer,calls,opened}=await run({outputs:[discovered(report,future,xPage),generated(cause)],pages:[report,future,xPage]});
   const search=JSON.parse(calls[0].input[0].content), check=JSON.parse(calls[1].input[0].content);
   assert.deepEqual(calls[0].tools.map(t=>t.type),['web_search']);
   assert.equal(calls[0].tool_choice,'required');
   assert.equal(calls[0].max_tool_calls,2);
   assert.match(calls[0].instructions,/independent search/);
-  assert.match(calls[0].instructions,/distinctive phrases mentioned in the posts/);
-  assert.equal(search.independentQuery,'SkyTrain Canada December 7, 2026');
+  assert.match(calls[0].instructions,/need not mention the selected region/);
+  assert.equal(search.independentQuery,'SkyTrain December 7, 2026');
   assert.equal(search.postClues[0].text,sample.posts[0].text);
   assert.deepEqual(search.postWindow,sample.window);
   assert.equal(search.localRunStartDate,'December 6, 2026');
@@ -220,4 +220,41 @@ test('an unfinished final model call still returns a cited passage and publisher
   assert.match(answer.answer,/could not finish checking/);
   assert.deepEqual(answer.sources,[{title:report.title,url:report.url}]);
   assert.deepEqual(answer.researchContext.articles,[report]);
+});
+
+test('a New York story can explain attention in Toronto without a single regional post',async()=>{
+  const postRegion={kind:'city',id:'x-toronto',name:'Toronto',country:'CA'};
+  const empty={...sample,postRegion,posts:[],observation:{...sample.observation,title:'Subway',locationId:'x-toronto'}};
+  const article={...report,url:'https://transit.example/new-york',title:'City transit service update',
+    excerpt:'Power failures closed two New York subway lines during the evening commute.'};
+  const story={title:'X News · Subway closures in New York',url:'https://x.com/i/trending/12345',
+    excerpt:'Power failures in New York halted subway trains during the evening commute.',updatedAt:'2026-12-07T23:40:00Z'};
+  const stages=[];
+  const {answer,calls}=await run({postSample:empty,pages:[article],outputs:[discovered(article),generated(
+    {kind:'likely_trigger',statement:'The New York subway closures may explain the attention.',support:[
+      {sourceId:1,quote:article.excerpt},{sourceId:2,quote:story.excerpt}]})],overrides:{
+    searchXNews:async args=>{stages.push('news'); assert.equal(args.topic,'Subway'); assert.equal(args.observedAt,observedAt);
+      return {status:'matched',stories:[story,{...story,title:'Later outcome',updatedAt:'2026-12-08T02:00:00Z'}]};},
+    loadRegionalPosts:async()=>{stages.push('posts');return {...empty,fetchedAt:observedAt};}
+  }});
+  assert.deepEqual(stages,['news','posts']);
+  const discovery=JSON.parse(calls[0].input[0].content), synthesis=JSON.parse(calls.at(-1).input[0].content);
+  assert.equal(discovery.audience,'Toronto');
+  assert.equal(discovery.independentQuery,'Subway December 7, 2026');
+  assert.deepEqual(discovery.xNewsStories.map(s=>s.title),[story.title]);
+  assert.deepEqual(synthesis.sources.map(s=>s.type),['publisher','x_news']);
+  assert.deepEqual(answer.sources.map(s=>s.url),[article.url,story.url]);
+  assert.deepEqual(answer.xNewsLookup,{status:'matched',eligibleStories:1});
+  assert.equal(answer.researchStatus,'explained');
+  assert.match(answer.answer,/no matching posts[^\n]*Toronto/i);
+});
+
+test('worldwide legacy posts cannot substitute for regional evidence when X News is unavailable',async()=>{
+  const {answer,calls}=await run({postSample:{...sample,searchScope:'public'},outputs:[discovered(report),generated(
+    {kind:'reported_context',statement:'The agency reported a service closure.',support:[pubSupport]},cause)],
+    overrides:{searchXNews:async()=>({status:'unavailable',stories:[],httpStatus:403})}});
+  assert.deepEqual(JSON.parse(calls[0].input[0].content).postClues,[]);
+  assert.deepEqual(answer.xNewsLookup,{status:'unavailable',eligibleStories:0,httpStatus:403});
+  assert.equal(answer.researchStatus,'context');
+  assert.deepEqual(answer.sources.map(s=>s.url),[report.url]);
 });

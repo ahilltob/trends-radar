@@ -13,6 +13,7 @@ import { packFirstSightings } from '../public/observation-wire.mjs';
 import { readCloudNews, sendNews } from './news-api.mjs';
 import { createLocalNews } from './local-news.mjs';
 import { sendAsk } from './ask-api.mjs';
+import { createXNewsSearch } from './x-news-search.mjs';
 
 const root = fileURLToPath(new URL('../', import.meta.url));
 const publicDir = path.join(root, 'public');
@@ -77,6 +78,7 @@ export async function createRadarServer({
   loadOnStart = true,
   googleLocations = GOOGLE_LOCATIONS,
   readGoogle = fetchGoogleLocation,
+  searchXNews = createXNewsSearch({env,store}),
   xClient = createXClient({ enabled: enabledFlag(env.X_PAID_COLLECTION_ENABLED), token: env.X_BEARER_TOKEN })
 } = {}) {
   if (loadOnStart) await store.load();
@@ -276,7 +278,7 @@ export async function createRadarServer({
       return json(response, 400, { error: 'Invalid path.' });
     }
     if (pathname === '/api/ask') {
-      return sendAsk(request, response, {env, store, googleLocations, readXPosts,
+      return sendAsk(request, response, {env, store, googleLocations, readXPosts, searchXNews,
         readNews:(from, to) => localNews ? localNews.read(from, to) : readCloudNews(store, from, to)});
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {

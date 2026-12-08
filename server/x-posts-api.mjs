@@ -23,7 +23,7 @@ export async function sendXPosts(request, response, {env, readXPosts}) {
       if (env.X_PAID_COLLECTION_ENABLED?.trim().toLowerCase() !== 'true') return send(503,{error:'Paid X collection is off.'});
       if (!env.X_BEARER_TOKEN?.trim()) return send(503,{error:'The X bearer token is missing.'});
     }
-    const data = await readXPosts(params.get('topic'),{placeId:params.get('placeId'),observedAt:params.get('observedAt'),
+    const data = await readXPosts(params.get('topic'),{placeId:params.get('placeId'),postPlaceId:params.get('postPlaceId'),observedAt:params.get('observedAt'),
       mode:asOf ? 'replay' : 'live',asOf,savedOnly});
     return send(200,data);
   } catch (error) {

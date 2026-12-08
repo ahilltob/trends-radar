@@ -1,3 +1,5 @@
+import { matchesRegionalPlace, regionalPostPlace, regionalPostQuery } from './x-post-geo.mjs';
+
 // Requested coverage. A live directory entry or successful dedicated feed confirms availability.
 function city(slug, name, regionId, lat, lon, aliases = []) {
   return { id: 'x-' + slug, name, country: regionId.slice(0, 2), regionId, kind: 'city', lat, lon, aliases }
@@ -34,6 +36,8 @@ export const X_CITIES = [
 
 const halifax = city('halifax', 'Halifax', 'CA-NS', 44.65, -63.58)
 export const X_LOCATIONS = [...countries, ...X_CITIES]
+const postLocations = [...X_LOCATIONS,halifax]
+export const xPostRegion = (feedId, requestedId) => regionalPostPlace(feedId, requestedId, postLocations)
 const locationCacheMs = 24 * 60 * 60 * 1000
 
 // Historical Twitter trend-directory WOEIDs are candidates for a live check.
@@ -92,7 +96,6 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
   let verificationIssue = null
   const prefetched = new Map()
   const observed = new Map()
-  const postSearches = new Map()
   const cooldowns = new Map()
 
   function checkAccess() {
@@ -240,44 +243,28 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
     return result
   }
 
-  async function searchPosts(title, window) {
-    // Quoting the text treats multiword trend names as one phrase in X search syntax.
-    const literal = title.replace(/["\\\p{Cc}]/gu, ' ').replace(/\s+/g, ' ').trim()
-    if (!literal) throw serviceError('No searchable X topic was supplied.', 400)
-    const term = /^#[\p{L}\p{N}_]+$/u.test(literal) ? literal : '"' + literal + '"'
+  async function fetchPosts(topicTitle, window, region) {
+    checkAccess()
+    if (!region || !window) throw serviceError('Select an X post region and time window.', 400)
     const payload = await get('/2/tweets/search/recent', 'posts', {
-      query: term + ' -is:retweet',
-      ...(window && {start_time:window.start, end_time:window.end, sort_order:'relevancy'}),
-      max_results: '10', 'post.fields': 'created_at',
-      expansions: 'author_id', 'user.fields': 'name,username',
+      query:regionalPostQuery(topicTitle,region),
+      start_time:window.start, end_time:window.end, sort_order:'relevancy',
+      max_results:'10', 'post.fields':'created_at,geo',
+      expansions:'author_id,geo.place_id', 'user.fields':'name,username', 'place.fields':'country_code,full_name,id,name,place_type',
     })
     const users = new Map((payload?.includes?.users ?? []).map(user => [user.id, user]))
+    const places = new Map((payload?.includes?.places ?? []).filter(place=>matchesRegionalPlace(place,region))
+      .map(({id,country_code,full_name,name,place_type})=>[id,{id,country_code,full_name,name,place_type}]))
     return rows(payload, true).slice(0, 10)
-      .filter(post => /^\d+$/.test(post?.id) && typeof post.text === 'string')
+      .filter(post => /^\d+$/.test(post?.id) && typeof post.text === 'string' && places.has(post.geo?.place_id))
       .map(post => {
         const user = users.get(post.author_id)
         return {
           id: post.id, text: post.text, url: 'https://x.com/i/web/status/' + post.id,
           author: user?.name ?? null, username: user?.username ?? null, createdAt: post.created_at ?? null,
+          place:places.get(post.geo.place_id),
         }
       })
-  }
-
-  async function fetchPosts(topicTitle, window) {
-    checkAccess()
-    const title = String(topicTitle ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ')
-    if (!title || title.length > 512) throw serviceError('Invalid X topic title.', 400)
-    // Episode requests are shared by the persistent cache across processes.
-    if (window) return searchPosts(title, window)
-    const key = title.toLowerCase()
-    if (!postSearches.has(key)) {
-      // Keep successful empty results too. Concurrent clicks share one paid read.
-      postSearches.set(key, searchPosts(title).catch(error => {
-        postSearches.delete(key)
-        throw error
-      }))
-    }
-    return postSearches.get(key)
   }
 
   return { fetchLocations, fetchTrends, fetchPosts, directoryMethod:() => directoryMethod, verificationIssue:() => verificationIssue,

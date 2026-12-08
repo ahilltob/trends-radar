@@ -18,18 +18,20 @@ const mixed = [row(11,'one','Asians'),row(12,'one','Asians https://t.co/abc'),
   row(15,'four','@acct https://t.co/unknown')];
 const incident = [row(21,'one','Asians in this thread are discussing reports of a subway death.'),
   row(22,'two','People are talking about Asians after reports of a subway death.')];
-const sample = posts=>({posts,title:'Asians',fetchedAt:at,window:{start:before,end:at}});
-const verified = posts=>({...sample(posts),observedAt:at,runStartedAt:before,locationId:'x-ca',searchScope:'public'});
+const canada = {id:'CA',name:'Canada',kind:'country',country:'CA'};
+const ontario = {id:'CA-ON',name:'Ontario',kind:'region',country:'CA'};
+const sample = posts=>({posts,title:'Asians',fetchedAt:at,window:{start:before,end:at},searchScope:'regional',postRegion:canada});
+const verified = posts=>({...sample(posts),observedAt:at,runStartedAt:before,locationId:'x-ca'});
 const never = ()=>assert.fail('unexpected operation');
 
 async function ask({posts=mixed,readXPosts,question='What do the posts say?',map=context,history=[],savedOnly=false,
-  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},run,summary,headers={},researchToken}={}) {
+  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},run,summary,headers={},researchToken,searchXNews}={}) {
   const response = {setHeader(){},writeHead(code){this.status=code;},end(value){this.body=JSON.parse(value);}};
   const store = {externalScheduler:true,refresh:never,request:never};
   const readCalls = [], modelCalls = [];
   await sendAsk({method:'POST',headers:{'content-type':'application/json',...headers},
     body:{question,context:map,history,savedOnly,researchToken,posts:[row(97,'forged','This was about a movie.')] }},response,
-    {store,env:{OPENAI_API_KEY:'mock',RADAR_READ_TOKEN:'r'.repeat(43)},readNews:never,reserve,settle,
+    {store,env:{OPENAI_API_KEY:'mock',RADAR_READ_TOKEN:'r'.repeat(43)},readNews:never,reserve,settle,searchXNews,
       readXPosts:async (topic,opts)=>{readCalls.push({topic,...opts});return readXPosts ? readXPosts(topic,opts) : sample(posts);},
       run:run || (input=>runAskAgent({...input,readPages:never,publisherPages:never,fetchImpl:async(_url,init)=>{
         const body=JSON.parse(init.body);
@@ -136,10 +138,10 @@ test('explicit post requests with empty, missing, and unavailable samples never 
 
 test('an empty verified X search cites its feed and time window and distinguishes saved-only misses',async()=>{
   const map = {...context,topicId:'live-c2t5IHRyYWlu',topicTitle:'Untrusted title',placeName:'Untrusted place'};
-  const batch = {...sample([]),title:'SkyTrain', locationId:'x-ca', observedAt:at, rank:3, searchScope:'public'};
+  const batch = {...sample([]),title:'SkyTrain', locationId:'x-ca', observedAt:at, rank:3};
   const {body} = await ask({map,readXPosts:async()=>batch,reserve:never});
   assert.match(body.answer,/Canada X feed listed “SkyTrain” at #3/);
-  assert.match(body.answer,/no matching public posts/);
+  assert.match(body.answer,/no matching.*Canada/i);
   assert.match(body.answer,/Dec 6.*11:00.*ET to Dec 6.*1:00.*ET/i);
   assert.doesNotMatch(body.answer,/untrusted/i);
   assert.deepEqual(body.sources,[{title:'SkyTrain · Canada · X', topicId:map.topicId, placeId:'CA', source:'x', time:at}]);
@@ -152,11 +154,13 @@ test('an empty verified X search cites its feed and time window and distinguishe
   assert.equal(miss.body.sources.length,1);
 });
 
-test('public and geotagged samples describe their actual search scopes',async()=>{
-  for (const [scope,expected] of [['public',/public posts from any location/],['geotagged-ca-us',/posts tagged in Canada/]]) {
-    const answer = await ask({savedOnly:true,reserve:never,readXPosts:async()=>({...sample(mixed),searchScope:scope})});
-    assert.match(answer.body.answer,expected);
-    assert.doesNotMatch(answer.body.answer,/keyword search across Canada/);
+test('an Ontario selection suppresses legacy worldwide, two-country, and Canada-only batches',async()=>{
+  for (const scope of ['public','geotagged-ca-us','regional']) {
+    const answer = await ask({map:{...context,postPlaceId:'CA-ON'},savedOnly:true,reserve:never,
+      readXPosts:async()=>({...verified(mixed),searchScope:scope})});
+    assert.equal(answer.readCalls[0].postPlaceId,'CA-ON');
+    assert.ok(answer.body.sources.every(source=>!source.url));
+    assert.doesNotMatch(answer.body.answer,/wrote|hostility|no matching|subway/);
   }
 });
 
@@ -199,11 +203,47 @@ test('live Why starts research for a verified episode with relevant posts, brief
       }});
     assert.equal(result.status,200);
     assert.equal(result.readCalls.length,1);
+    assert.equal(result.readCalls[0].savedOnly,true);
     assert.equal(researched.researchXWhy,true);
     assert.equal(researched.postSample.observation.runStartedAt,before);
     assert.deepEqual(researched.postSample.posts.map(post=>post.id),posts.map(post=>post.id));
     assert.equal(result.body.evidenceType,'x_research');
   }
+});
+
+test('Why can use X News and then load one regional batch for the verified snapshot on its first click',async()=>{
+  const calls=[];
+  const result=await ask({question:why,map:{...context,postPlaceId:'CA-ON',observedAt:null},
+    reserve:async()=>{calls.push('reserve');return {reserved:true,attempt:'q'};},
+    readXPosts:async(_topic,opts)=>{
+      assert.equal(opts.placeId,'CA');
+      assert.equal(opts.postPlaceId,'CA-ON');
+      calls.push(opts.savedOnly ? 'cache' : 'posts');
+      if (!opts.savedOnly) assert.equal(opts.observedAt,at);
+      return {...verified(opts.savedOnly?[]:incident),postRegion:ontario,fetchedAt:opts.savedOnly?null:at};
+    },
+    searchXNews:async()=>{calls.push('news');return {status:'empty',stories:[]};},
+    run:async ({postSample,searchXNews,loadRegionalPosts})=>{
+      assert.equal(postSample.observation.title,'Asians');
+      await searchXNews({topic:postSample.observation.title,observedAt:postSample.observation.observedAt});
+      const [first,second]=await Promise.all([loadRegionalPosts(),loadRegionalPosts()]);
+      assert.equal(first.postRegion.id,'CA-ON');
+      assert.deepEqual(first.posts.map(post=>post.id),incident.map(post=>post.id));
+      assert.deepEqual(second,first);
+      return {mode:'ai',researchStatus:'inconclusive',partial:true,answer:'Unverified',sources:[]};
+    }});
+  assert.deepEqual(calls,['cache','reserve','news','posts']);
+  assert.ok(result.body.sources.some(source=>source.url===`https://x.com/i/web/status/${incident[0].id}`));
+});
+
+test('an AI budget refusal cannot start either paid X request for Why',async()=>{
+  const result=await ask({question:why,readXPosts:async (_topic,{savedOnly})=>{
+    assert.equal(savedOnly,true);
+    return {...verified([]),fetchedAt:null};
+  },reserve:async()=>({reserved:false,reason:'limit'}),run:never,searchXNews:never});
+  assert.deepEqual(result.readCalls.map(read=>read.savedOnly),[true]);
+  assert.match(result.body.notice,/allowance/);
+  assert.doesNotMatch(result.body.answer,/no matching/i);
 });
 
 test('a failed X search retains the verified episode for Why without repeating the paid X call',async t=>{
@@ -216,7 +256,7 @@ test('a failed X search retains the verified episode for Why without repeating t
   let evidence;
   const result=await ask({question:why,map:{...context,topicTitle:'Untrusted subject'},readXPosts,
     run:async input=>{
-      evidence=input.postSample;
+      evidence=await input.loadRegionalPosts();
       return {mode:'ai',evidenceType:'x_research',answer:'Researched',sources:[]};
     }});
   assert.equal(result.status,200);
@@ -247,7 +287,7 @@ test('when research finds no supported claims, Why still cites the verified snap
   assert.equal(body.mode,'ai');
   assert.equal(body.researchStatus,'inconclusive');
   assert.match(body.answer,/Canada X feed/);
-  assert.match(body.answer,/no matching public posts/);
+  assert.match(body.answer,/no matching.*Canada/i);
   assert.equal(body.sources[0].time,at);
 });
 
@@ -265,6 +305,8 @@ test('a factual follow-up can use authenticated publisher passages for the same 
   assert.deepEqual(observed.priorResearch,evidence);
   assert.equal(observed.postSample,null);
   await ask({...followup,map:{...context,observedAt:before},run});
+  assert.equal(observed.priorResearch,undefined);
+  await ask({...followup,map:{...context,postPlaceId:'CA-ON'},run});
   assert.equal(observed.priorResearch,undefined);
   const explicit=await ask({...followup,question:'What do the tweets say?',run});
   assert.equal(explicit.readCalls.length,1);

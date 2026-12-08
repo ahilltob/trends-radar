@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { parseGoogleFeed } from '../server/google.mjs';
-import { createXClient } from '../server/x.mjs';
+import { createXClient, xPostRegion } from '../server/x.mjs';
 
 test('Google keeps the requested metro identity and reads topic titles from the RSS item', () => {
   const feed = '<rss xmlns:ht="https://trends.google.com/trending/rss" xmlns:atom="http://www.w3.org/2005/Atom"><channel>'
@@ -72,18 +72,24 @@ test('X resolves both national feeds separately from cities and verifies the ret
   await assert.rejects(client.fetchTrends(locations[0]),/different location/);
 });
 
-test('X recent search requests the timestamp and expands the post author', async () => {
+test('X recent search verifies the returned post location alongside its author and timestamp', async () => {
   const client = createXClient({enabled:true, token:'fixture', fetchImpl:async url => {
     assert.equal(url.pathname, '/2/tweets/search/recent');
-    assert.equal(url.searchParams.get('post.fields'), 'created_at');
-    assert.equal(url.searchParams.get('expansions'), 'author_id');
+    assert.equal(url.searchParams.get('post.fields'), 'created_at,geo');
+    assert.equal(url.searchParams.get('expansions'), 'author_id,geo.place_id');
+    assert.equal(url.searchParams.get('query'), '"Aurora" place_country:CA -is:retweet');
     assert.equal(url.searchParams.get('user.fields'), 'name,username');
     return Response.json({
-      data:[{id:'1', text:'Aurora', author_id:'2', created_at:'2026-12-01T16:00:00Z'}],
-      includes:{users:[{id:'2', name:'Fixture Author', username:'fixture'}]}
+      data:[{id:'1', text:'Aurora', author_id:'2', created_at:'2026-12-01T16:00:00Z',geo:{place_id:'p1'}},
+        {id:'4',text:'Aurora without a geotag',author_id:'2'}, {id:'5',text:'Aurora elsewhere',geo:{place_id:'p2'}}],
+      includes:{users:[{id:'2', name:'Fixture Author', username:'fixture'}],
+        places:[{id:'p1',name:'Toronto',full_name:'Toronto, Ontario',country_code:'CA',place_type:'city'},
+          {id:'p2',name:'Buffalo',full_name:'Buffalo, NY',country_code:'US',place_type:'city'}]}
     });
   }});
-  const [post] = await client.fetchPosts('Aurora');
+  const posts = await client.fetchPosts('Aurora',{start:'2026-12-01T15:00:00Z',end:'2026-12-01T17:00:00Z'},xPostRegion('x-ca'));
+  assert.deepEqual(posts.map(p=>p.id),['1']);
+  const [post] = posts;
   assert.equal(post.author,'Fixture Author');
   assert.equal(post.createdAt,'2026-12-01T16:00:00Z');
 });

@@ -1,4 +1,5 @@
 import {answerSampleAsk} from './ask-sample.mjs';
+import {postAreaLabel} from './x-post-display.mjs';
 
 const clock = new Intl.DateTimeFormat('en-CA', {
   timeZone:'America/Toronto', month:'short', day:'numeric', hour:'numeric', minute:'2-digit'
@@ -128,7 +129,7 @@ export function mountAsk({onReplay}) {
     turns.append(element('p','ask-question',question));
     const liveXTopic = !sample && scope.mode === 'live' && scope.source === 'x' && Boolean(scope.topicId);
     progress.textContent = liveXTopic && question === 'Why is this trending?'
-      ? 'Looking for posts and reporting about this trend…' : 'Checking the saved records…';
+      ? 'Looking for news about this topic at the selected time…' : 'Checking the saved records…';
     progress.scrollIntoView({block:'nearest'});
     const controller = new AbortController();
     // A cold post lookup can run before the research clock starts. Let the hosted route finish both.
@@ -188,7 +189,9 @@ export function mountAsk({onReplay}) {
     scope = context; sample = isSample; key = nextKey;
     const place = context.placeName || countries[context.country] || 'Canada + U.S.';
     const stamp = context.mode==='replay' ? 'Replay · '+clock.format(new Date(context.asOf))+' ET' : 'Live map';
-    get('ask-scope').textContent = [isSample?'Fictional sample':null, stamp, place, sources[context.source], context.topicTitle].filter(Boolean).join(' · ');
+    const geography = context.postPlaceName ? [place+' X ranking', 'Posts tagged in '+postAreaLabel(context.postPlaceName)]
+      : [place,sources[context.source]];
+    get('ask-scope').textContent = [isSample?'Fictional sample':null, stamp, ...geography, context.topicTitle].filter(Boolean).join(' · ');
     const suggestions = get('ask-suggestions');
     suggestions.replaceChildren();
     const prompts = context.topicId ? ['Where has this topic shown up?', 'Why is this trending?'] :
