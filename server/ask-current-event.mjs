@@ -1,0 +1,144 @@
+// A publisher-only inference needs a reported event near the snapshot and
+// enough detail to identify the same event in both the answer and the quote.
+// A passage that fails this check may still support ordinary background.
+const hour = 3_600_000;
+const normalize = text => String(text || '').normalize('NFKD').replace(/\p{M}/gu,'').toLowerCase();
+const terms = text => normalize(text).match(/[\p{L}\p{N}]+/gu) || [];
+const filler = new Set(('about after amid around because before being could did does during event following from '+
+  'have having into likely makes many more most news people possibly reason reported reports says since some '+
+  'that their them then there these they this those topic trend trending trends users what when where which '+
+  'while will with would yesterday today tonight time just current currently latest week month year interest '+
+  'attention view discussion may might monday tuesday wednesday thursday friday saturday sunday january '+
+  'february march april june july august september october november december').split(' '));
+function details(text, ignore) {
+  return new Set(terms(text).filter(word=>word.length>=3 && !ignore.has(word) && !filler.has(word) &&
+    !/^\d+$/u.test(word)).map(word=>word.replace(/(?:ing|ed|s)$/u,'')));
+}
+
+const historical = /\b(?:last (?:month|season|year|decade)|(?:weeks?|months?|years?) ago|anniversary of|look(?:ing)? back (?:at|on)|from the archives)\b/iu;
+const upcoming = /\b(?:upcoming|scheduled|set to|will|tomorrow|later (?:today|tonight)|next (?:week|month|year)|expected to|plans? to|ahead of)\b/iu;
+const announcement = /\b(?:announc(?:e[ds]?|ing)|unveil(?:ed|s)?|confirm(?:ed|s)?|schedul(?:ed|ing))\b/iu;
+const finished = /\b(?:won|defeated|beat|ended|finished|concluded|completed|overturned|final score|final result)\b/iu;
+const ongoing = /\b(?:underway|ongoing|in progress|in session|at halftime|is live|are live)|\b(?:is|are|was|were)\s+(?:now |currently )?(?!trending\b|drawing\b|attracting\b|gaining\b)(?:[\p{L}]+ing)\b/iu;
+const eventAction = /\b(?:began|begins?|started|kicked off|broke out|went on strike|issued|launched|released|opened|closed|shut|passed|approved|signed|resigned|voted|elected|halted|stopped|reopened|introduced|ruled|published|cancelled|canceled|suspended|appeared|sent|met|took effect|took place)\b/iu;
+const monthPattern = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\.?\s+(\d{1,2})(?:st|nd|rd|th)?\b(?:,?\s+(20\d\d)\b)?/giu;
+const months = ['jan','feb','mar','apr','may','jun','jul','aug','sep','oct','nov','dec'];
+function hasDistantDate(text, localDay, onlyFuture = false) {
+  // Resolve month/day-only mentions around New Year against the closest year.
+  const day = Date.parse(localDay), year = new Date(day).getUTCFullYear();
+  const dates = [...text.matchAll(/\b(20\d\d-\d\d-\d\d)\b/gu)].map(match=>Date.parse(match[1]));
+  for (const [,name,date,explicitYear] of text.matchAll(monthPattern)) {
+    const month = months.indexOf(name.toLowerCase().slice(0,3));
+    const years = explicitYear ? [Number(explicitYear)] : [year-1,year,year+1];
+    const candidates = years.map(y=>Date.UTC(y,month,Number(date)));
+    dates.push(candidates.sort((a,b)=>Math.abs(a-day)-Math.abs(b-day))[0]);
+  }
+  return dates.some(time=>time>day || (!onlyFuture && time<day-24*hour));
+}
+
+// "Are playing at 10 p.m." is a preview until kickoff. A map city's zone
+// describes the audience; use a zone given in the passage for event clocks.
+const clockZones = {et:'America/New_York',ct:'America/Chicago',mt:'America/Denver',pt:'America/Los_Angeles',
+  est:'Etc/GMT+5',edt:'Etc/GMT+4',cst:'Etc/GMT+6',cdt:'Etc/GMT+5',mst:'Etc/GMT+7',mdt:'Etc/GMT+6',
+  pst:'Etc/GMT+8',pdt:'Etc/GMT+7',utc:'UTC',gmt:'UTC'};
+function futureClock(passage, observed, unknownIsFuture = true) {
+  for (const [,h,m,period,zone] of passage.matchAll(/\b(1[0-2]|0?[1-9])(?::([0-5]\d))?\s*([ap])\.?m\.?\s*(est|edt|cst|cdt|mst|mdt|pst|pdt|et|ct|mt|pt|utc|gmt)?\b/giu)) {
+    if (!zone) {
+      if (unknownIsFuture) return true;
+      continue;
+    }
+    const localTime = new Intl.DateTimeFormat('en-GB',{timeZone:clockZones[zone.toLowerCase()],hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(observed);
+    const [hours,minutes] = localTime.split(':').map(Number);
+    const eventHours = Number(h)%12 + (period.toLowerCase()==='p'?12:0);
+    if (eventHours*60+Number(m || 0)>hours*60+minutes) return true;
+  }
+  return false;
+}
+
+const started = /\b(?:has (?:already )?(?:begun|started)|began|started|kicked off|took effect)\b/iu;
+const statusSentences = new Intl.Segmenter('en',{granularity:'sentence'});
+function statusPassage(page, quote) {
+  const body = normalize(page.excerpt).replace(/\s+/gu,' ').trim();
+  const passage = normalize(quote).replace(/\s+/gu,' ').trim();
+  const start = body.indexOf(passage);
+  if (start<0) return passage;
+  const pieces = [...statusSentences.segment(body)];
+  const end = start+passage.length;
+  const nearby = pieces.filter(part=>part.index<end && part.index+part.segment.length>start);
+  const next = pieces.find(part=>part.index>=end);
+  // Some previews give the event time in the immediately following sentence.
+  if (next && /^(?:it|this (?:event|meeting|game)|the (?:event|meeting|matchup|hearing|game|start)|kickoff|opening)\b.{0,40}(?:scheduled|begins? at|starts? at|set for)/iu.test(next.segment)) nearby.push(next);
+  return nearby.map(part=>part.segment.trim()).join(' ');
+}
+
+// A preview cannot establish live action or a result even if the quote
+// starts halfway through the preview and an X News lead repeats the claim.
+export function contradictsEventStatus(claim, articles, scope) {
+  const statement = claim?.statement || '';
+  const live = ongoing.test(statement);
+  const result = finished.test(statement);
+  if ((!live && !result && !started.test(statement)) || upcoming.test(statement)) return false;
+  const observed = Date.parse(scope.observedAt);
+  if (!Number.isFinite(observed)) return false;
+  // A story overseas can already have tomorrow's date in the audience's city.
+  // An unzoned calendar date is definitely future only past UTC+14's day.
+  const latestDay = new Date(observed+14*hour).toISOString().slice(0,10);
+  if (hasDistantDate(statement,latestDay,true) && !/\b(?:currently|right now|already)\b/iu.test(statement)) return false;
+  let contrary = false;
+  for (const {sourceId,quote} of claim.support || []) {
+    const page = articles[sourceId-1];
+    if (!page || !quote) continue;
+    const passage = statusPassage(page,quote);
+    const age = observed-Date.parse(page.publishedAt);
+    const stale = live && age>(/^\d{4}-\d{2}-\d{2}$/u.test(page.publishedAt) ? 48 : 4)*hour;
+    const preview = upcoming.test(passage) || futureClock(passage,observed,false) || hasDistantDate(passage,latestDay,true);
+    const inProgress = ongoing.test(passage);
+    const final = finished.test(passage);
+    if (preview || stale || (live && final) || (result && inProgress && !final)) {
+      contrary = true;
+    } else if ((result ? final : live ? inProgress : started.test(passage)) && age>=0 && Number.isFinite(age)) {
+      return false;
+    }
+  }
+  return contrary;
+}
+
+export function supportsCurrentEvent(claim, articles, scope) {
+  const observed = Date.parse(scope.observedAt);
+  if (!Number.isFinite(observed) || !scope.topic || !claim?.statement || !Array.isArray(claim.support)) return false;
+  const localDay = new Intl.DateTimeFormat('en-CA',{timeZone:scope.timeZone || 'UTC',year:'numeric',month:'2-digit',day:'2-digit'}).format(observed);
+  const subject = terms(scope.topic).join(' ');
+  if (!subject) return false;
+  const relevant = text=>(' '+terms(text).join(' ')+' ').includes(' '+subject+' ');
+  const excluded = new Set(terms(scope.topic));
+  const statement = claim.statement;
+  const claimDetails = details(statement,excluded);
+  if (claimDetails.size<2) return false;
+
+  const passages = new Map();
+  for (const {sourceId,quote} of claim.support) {
+    const page = articles[sourceId-1];
+    if (!page || !quote || !normalize(page.excerpt).includes(normalize(quote))) return false;
+    passages.set(page,[...(passages.get(page) || []),quote]);
+  }
+  for (const [page,quotes] of passages) {
+    const quote = quotes.join(' ');
+    if (!relevant(quote) || historical.test(quote)) continue;
+    const published = Date.parse(page.publishedAt);
+    const dateOnly = /^\d{4}-\d{2}-\d{2}$/u.test(page.publishedAt);
+    const age = dateOnly ? Date.parse(localDay)-published : observed-published;
+    if (!Number.isFinite(age) || age<0 || age>36*hour) continue;
+    const isAnnouncement = announcement.test(quote) && announcement.test(statement);
+    const isOngoing = ongoing.test(statement);
+    if (isOngoing && (!ongoing.test(quote) || upcoming.test(quote) || finished.test(quote) ||
+      dateOnly || age>4*hour || futureClock(quote,observed))) continue;
+    if (finished.test(statement) && !finished.test(quote)) continue;
+    if ((upcoming.test(quote) && !upcoming.test(statement) && !isAnnouncement) ||
+        (!isAnnouncement && hasDistantDate(quote,localDay))) continue;
+    if (!(ongoing.test(quote) || eventAction.test(quote) || announcement.test(quote) || finished.test(quote))) continue;
+    const inQuote = details(quote,excluded);
+    const shared = [...claimDetails].filter(word=>inQuote.has(word));
+    if (shared.length>=2 && shared.length*2>=claimDetails.size) return true;
+  }
+  return false;
+}

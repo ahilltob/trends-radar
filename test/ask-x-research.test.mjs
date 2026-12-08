@@ -224,7 +224,7 @@ test('an unfinished final model call still returns a cited passage and publisher
   assert.equal(calls,2);
   assert.equal(answer.researchStatus,'context');
   assert.match(answer.answer,/SkyTrain service around Central Station closed December 7 for repairs/);
-  assert.match(answer.answer,/could not finish checking/);
+  assert.equal(answer.answer,report.excerpt+' [1]');
   assert.deepEqual(answer.sources,[{title:report.title,url:report.url}]);
   assert.deepEqual(answer.researchContext.articles,[report]);
 });

@@ -4,6 +4,7 @@ import { ctvPublishedTime } from './article-publication.mjs';
 
 const pageBytes = 768 * 1024;
 const words = new Intl.Segmenter(undefined, {granularity:'word'});
+const sentences = new Intl.Segmenter(undefined, {granularity:'sentence'});
 
 function hasArticleText(body) {
   if (body.length < 120) return false;
@@ -143,6 +144,32 @@ function publisherLinks(html, url, topic) {
   return ['index','purpose','story'].flatMap(kind => all.filter(link=>link.kind===kind).slice(0,kind==='story'?4:2));
 }
 
+function articleExcerpt(body, topic, limit) {
+  if (body.length <= limit) return body;
+  const segments = sentences.segment(body);
+  // Prefer full sentences. An individual sentence may itself exceed the budget.
+  const passage = (start, size) => {
+    const end = Math.min(body.length,start+size);
+    const last = segments.containing(end-1);
+    if (end === body.length || last.index + last.segment.trimEnd().length <= end) return body.slice(start,end).trim();
+    if (last.index > start) return body.slice(start,last.index).trim();
+    return body.slice(start,end-1).replace(/\s+\S*$/u,'').trim() + '…';
+  };
+  const subject = topic.replace(/^[#@]/u,'').toLowerCase();
+  const mention = subject ? body.toLowerCase().indexOf(subject) : -1;
+  if (mention < limit-300) return passage(0,limit);
+  const lead = passage(0,Math.min(350,Math.floor(limit/3)));
+  const remaining = limit-lead.length-3;
+  let start = segments.containing(mention).index;
+  const previous = start > 0 ? segments.containing(start-1).index : -1;
+  if (previous >= lead.length && mention-previous <= 300) start = previous;
+  if (mention-start >= remaining-100) {
+    start = mention-250;
+    while (start < mention && !/\s/u.test(body[start])) start++;
+  }
+  return lead+' … '+passage(start,remaining);
+}
+
 function extractPage(html, url, topic) {
   const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
   const schema = articleSchema(markup);
@@ -200,15 +227,13 @@ function extractPage(html, url, topic) {
     const leadText = plainFeedText(introduction.replace(/<[^>]*>/g, ' ')).slice(0, 1200);
     displayedDate = /[•·|]\s*([\p{L}\p{M}\d, .\/-]{4,45}?\b(?:19|20)\d{2})\s*[•·|]\s*\d+\s*min(?:ute)?s?\b/iu.exec(leadText)?.[1]?.trim();
   }
-  // A roundup can mention the selected person or event well below the introduction.
-  const subject = topic.replace(/^[#@]/, '').toLowerCase();
-  const mention = subject ? body.toLowerCase().indexOf(subject) : -1;
-  let excerpt = body.slice(0, 1600);
-  if (mention > 1200) {
-    const start = Math.max(0, mention - 300);
-    excerpt = body.slice(0, 380).trim() + ' … ' + body.slice(start, start + 1216).trim();
-  }
-  if (displayedDate) excerpt = ('Byline: ' + displayedDate + '. ' + excerpt).slice(0, 1600);
+  // A publisher's own deck often identifies the event while its body opens in
+  // the middle of an update. Only use a deck after verifying the article body.
+  const summary = plainFeedText(typeof schema.description === 'string' && schema.description || meta['og:description'] || '');
+  const usableSummary = summary.length >= 25 && summary.length <= 450 && !/(?:…|\.{3})$/u.test(summary) &&
+    summary !== title && !body.includes(summary) && !restricted.test(summary) && !paywall.test(summary);
+  const prefix = [displayedDate && 'Byline: '+displayedDate+'.',usableSummary && summary].filter(Boolean).join(' ');
+  const excerpt = (prefix ? prefix+'\n\n' : '') + articleExcerpt(body,topic,1600-(prefix ? prefix.length+2 : 0));
   const relatedLinks = publisherLinks(markup,url,topic);
   return { url, title, publishedAt, ...(updatedAt && {updatedAt}), excerpt:excerpt.trim(), ...(relatedLinks.length && {relatedLinks}) };
 }
@@ -296,7 +321,7 @@ export async function readPublisherContext(articles, {topic = '', signal, fetchI
 
 // Leads come from the search provider. Open up to two in parallel, then try the
 // next leads if the first pair was unreadable, redirected to the same story, or syndicated.
-export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage, topic = '' } = {}) {
+export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage, topic = '', acceptPage } = {}) {
   const deadline = AbortSignal.timeout(6500);
   const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
   const candidates = new Map();
@@ -316,7 +341,7 @@ export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage,
       return readPage(url, fetchImpl, attempt, topic).catch(() => null);
     }));
     for (const result of batch) {
-      if (!result) continue;
+      if (!result || (acceptPage && !acceptPage(result))) continue;
       const urlKey = pageKey(result.url);
       const bodyKey = result.excerpt.normalize('NFKC').toLowerCase().replace(/\s+/g, ' ').trim();
       if (seenUrls.has(urlKey) || excerpts.has(bodyKey)) continue;

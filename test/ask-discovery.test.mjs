@@ -35,6 +35,28 @@ test('a timely topical article can finish discovery for an ordinary subject', ()
   assert.equal(planTrendDiscovery({...scope,topic:'other library'},[article],observed).needsUpdate,true);
 });
 
+test('fresh update fragments prompt another X search while a brief complete announcement can finish it',()=>{
+  const scope = {topic:'Civic Hall',platform:'X'};
+  const entry = {title:'Live updates at Civic Hall',url:'https://local.org/report',publishedAt:'2026-12-06'};
+  for (const excerpt of ['all in favor, following the first four rounds of public debate.',
+    'They did so after a long discussion at Civic Hall.', '…from Civic Hall after the ten-minute recess.']) {
+    assert.equal(planTrendDiscovery(scope,[{...entry,excerpt}],observed).needsUpdate,true);
+  }
+  assert.equal(planTrendDiscovery(scope,[{...entry,excerpt:'Civic Hall reopens today.'}],observed).needsUpdate,false);
+});
+
+test('dated X searches try the recent edition ahead of archives, duplicates and standing pages',()=>{
+  const current = {url:'https://paper.ca/2026/12/06/council-meeting',title:'Civic Hall meeting live coverage'};
+  const archive = {...current,url:'https://paper.ca/2024/01/15/council-meeting'};
+  const background = {url:'https://city.ca/2024/hall',title:'Civic Hall events'};
+  const directory = {url:'https://city.ca/archive',title:'Civic Hall archive'};
+  const dispatch = {url:'https://reporter.ca/update',title:'The council vote is underway'};
+  const ranked = rankDiscoveryLeads([archive,background,directory,dispatch,current],{topic:'Civic Hall',observedAt:observed});
+  assert.deepEqual(ranked,[current,dispatch,background,directory]);
+  const mirror = {...archive,url:archive.url.replace('paper.ca','syndicate.ca')};
+  assert.deepEqual(rankDiscoveryLeads([mirror,current],{topic:'Civic Hall',observedAt:observed,knownArticles:[archive]}),[current]);
+});
+
 test('targeted discovery keeps novel useful pages ahead of mirrors and standing pages without dropping foreign results', () => {
   const update = {url:'https://www.organizer.ca/news/update',title:'TS2023 December meeting request'};
   const other = {url:'https://gazette.ca/report',title:'Nouveau rassemblement'};

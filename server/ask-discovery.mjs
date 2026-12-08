@@ -1,6 +1,7 @@
 // These signals choose what to read next. Only passages fetched from a publisher
 // can support the subsequent explanation.
 const day = 86_400_000;
+const sentences = new Intl.Segmenter(undefined,{granularity:'sentence'});
 const fold = value => String(value || '').normalize('NFKD').replace(/\p{M}/gu,'')
   .toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
 
@@ -80,7 +81,21 @@ function hasNearbyDate(prose, observedAt) {
   return false;
 }
 
-function recentArticle(page, seen, variants, hashtag) {
+// Search again when a new page supplies only a dangling update. This is a
+// discovery hint, so an unrecognized phrasing never excludes a usable source.
+function hasEventPassage(prose, variants, topicalTitle) {
+  const bodyNamesTopic = mentions(prose,variants);
+  for (const {segment} of sentences.segment(prose)) {
+    const line = segment.trim().replace(/^["“'‘(]+/u,'');
+    if (!line || /^(?:\.{2,}|…|[,;:])|(?:\.{2,}|…)$/u.test(line) ||
+        /^(?:and|but|which|that|he|she|they|it|these|those|including|such as|all (?:on|in|at))\b/iu.test(line)) continue;
+    if (/^\p{Ll}/u.test(line) && !/^\p{Ll}+\p{Lu}/u.test(line)) continue;
+    if (bodyNamesTopic ? mentions(line,variants) : topicalTitle) return true;
+  }
+  return false;
+}
+
+function recentArticle(page, seen, variants, hashtag, checkEvent) {
   const age = Date.parse(seen) - Date.parse(page.publishedAt);
   if (!Number.isFinite(age) || age < -day || age > 7 * day || standingPage(page.url)) return false;
   // Fresh navigation, tag rankings and unrelated sidebars can appear alongside
@@ -90,6 +105,7 @@ function recentArticle(page, seen, variants, hashtag) {
   // this signal only schedules another search; it never discards the source.
   const prose = String(page.excerpt || '').replace(/^Byline:[^.]*\.\s*/i,'');
   if (hashtag && !hasNearbyDate(prose,Date.parse(seen))) return false;
+  if (checkEvent && !hasEventPassage(prose,variants,mentions(page.title,variants))) return false;
   return mentions(prose, variants) ||
     (mentions(page.title, variants) && String(page.excerpt || '').trim().length >= 40);
 }
@@ -108,30 +124,59 @@ export function planTrendDiscovery(scope, articles, seen) {
     [subject, audience, month].filter(Boolean).join(' '),
     ...sites.map(site => ['site:'+site,subject,month].filter(Boolean).join(' '))
   ] : [];
-  return {needsUpdate:!articles.some(page=>recentArticle(page,seen,variants,/^#/.test(scope.topic))),
+  return {needsUpdate:!articles.some(page=>recentArticle(page,seen,variants,/^#/.test(scope.topic),scope.platform==='X')),
     month,subjectVariants:variants,suggestedQueries,backgroundAlreadyRead};
 }
 
-export function rankDiscoveryLeads(leads, {topic, month = '', knownArticles = []}) {
+// A dated URL is a cue for choosing which page to open, never proof of when
+// an article was published. Allow the neighboring day for local time zones.
+function urlEdition(path) {
+  const date = /(?:^|[\/_-])((?:19|20)\d{2})[\/_-](\d{2})[\/_-](\d{2})(?=[\/_.-]|$)/u.exec(path);
+  return date ? date.slice(1).join('-') : /\/((?:19|20)\d{2})\//u.exec(path)?.[1] || '';
+}
+
+function dateScore(edition, cutoff) {
+  if (!edition) return 0;
+  if (edition.length === 4) return Number(edition) < new Date(cutoff-31*day).getUTCFullYear() ? -4 : 0;
+  const age = (cutoff-Date.parse(edition))/day;
+  if (age < -1 || age > 31) return -5;
+  return age >= -1 && age < 8 ? 2 : 0;
+}
+
+export function rankDiscoveryLeads(leads, {topic, month = '', observedAt, knownArticles = []}) {
   const keys = new Set(knownArticles.map(page=>articleKey(page.url)).filter(Boolean));
-  const titles = new Set(knownArticles.map(page=>fold(page.title)).filter(title=>title.length >= 18));
+  const titles = new Set();
   const sites = new Set(knownArticles.map(page=>siteOf(page.url)));
   const variants = subjectVariants(topic,knownArticles);
   const monthName = fold(month).split(' ')[0];
   const candidates = [];
+  const cutoff = Date.parse(observedAt);
   for (const lead of leads) {
     const key = articleKey(lead.url), title = fold(lead.title);
-    if (!key || keys.has(key) || (title.length >= 18 && titles.has(title))) continue;
+    if (!key || keys.has(key)) continue;
     keys.add(key);
-    if (title.length >= 18) titles.add(title);
-    const name = (lead.title || '') + ' ' + new URL(lead.url).pathname;
+    const path = new URL(lead.url).pathname;
+    const edition = Number.isFinite(cutoff) ? urlEdition(path) : '';
+    if (title.length >= 18 && knownArticles.some(page=>{
+      if (fold(page.title)!==title) return false;
+      const knownEdition = edition && articleKey(page.url) && urlEdition(new URL(page.url).pathname);
+      // Roundups often reuse a headline for a new daily edition.
+      return !knownEdition || knownEdition.startsWith(edition) || edition.startsWith(knownEdition);
+    })) continue;
+    const name = (lead.title || '') + ' ' + path;
     let score = mentions(name,variants) ? 3 : 0;
+    if (edition) score += dateScore(edition,cutoff);
+    if ((knownArticles.length || Number.isFinite(cutoff)) && standingPage(lead.url)) score -= 5;
     if (knownArticles.length) {
       if (sites.has(siteOf(lead.url))) score++;
-      if (standingPage(lead.url)) score -= 5;
       if (monthName && (' ' + fold(name) + ' ').includes(' ' + monthName + ' ')) score += 2;
     }
-    candidates.push({lead,score});
+    candidates.push({lead,score,title});
   }
-  return candidates.sort((a,b)=>b.score-a.score).map(item=>item.lead);
+  return candidates.sort((a,b)=>b.score-a.score).filter(({title})=>{
+    if (title.length < 18) return true;
+    if (titles.has(title)) return false;
+    titles.add(title);
+    return true;
+  }).map(item=>item.lead);
 }

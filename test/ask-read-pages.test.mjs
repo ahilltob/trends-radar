@@ -113,6 +113,19 @@ test('stops after two distinct readable pages and returns the final publisher UR
   assert.equal(results[0].publishedAt, null);
 });
 
+test('later revisions do not use up the two eligible article slots in a dated search',async()=>{
+  const links = ['changed','too-new','original','also-original'].map(id=>({url:'https://local.ca/'+id}));
+  const cutoff = '2026-12-06T14:00:00.000Z';
+  const pages = await readAskPages(links,{acceptPage:result=>result.publishedAt<=cutoff && (!result.updatedAt || result.updatedAt<=cutoff),
+    fetchImpl:async target=>{
+      const id = new URL(target).pathname.slice(1);
+      return page('<meta property="article:published_time" content="'+(id==='too-new'?'2026-12-07':'2026-12-05')+'">' +
+        (id==='changed'?'<meta property="article:modified_time" content="2026-12-07">':'')+
+        article.replace(body,body+' Full dispatch '+id+'.'));
+    }});
+  assert.deepEqual(pages.map(result=>result.url),links.slice(2).map(link=>link.url));
+});
+
 test('skips duplicate search URLs and tries later leads after a blocked article and mirrored text', async () => {
   const leads = [
     url, url + '?utm_source=x', 'https://news.community.ca/announcement',
@@ -175,6 +188,30 @@ test('returns the relevant passage in a long article that covers several events'
     '</p><p>The Riverside Library opened its new reading room on Sunday.</p></article>';
   const [result] = await readAskPages([{url}], {topic:'riverside library',fetchImpl:async () => page(news)});
   assert.match(result.excerpt,/Riverside Library opened/);
+});
+
+test('a readable publisher article can supply its event description above a detail-heavy body',async()=>{
+  const deck = 'The city council is voting tonight on the future of the Riverside Library.';
+  const details = 'On the first four motions, the members voted along party lines. Several amendments took longer because they required each delegate to record a separate vote.';
+  const markup = '<title>Minute-by-minute updates</title><meta property="og:description" content="'+deck+'"><article><p>'+details+'</p></article>';
+  const [result] = await readAskPages([{url,title:'Unverified search title',excerpt:'Yesterday the library closed.'}],
+    {topic:'Riverside Library',fetchImpl:async()=>page(markup)});
+  assert.equal(result.excerpt,deck+'\n\n'+details);
+  const [duplicate] = await readAskPages([{url}],{fetchImpl:async()=>page(markup.replace(details,deck+' '+details))});
+  assert.equal(duplicate.excerpt,deck+' '+details);
+  assert.deepEqual(await readAskPages([{url}],{fetchImpl:async()=>page(markup.replace(details,''))}),[]);
+});
+
+test('a topic deep in a roundup keeps the preceding complete sentence and an intact publisher lead',async()=>{
+  const lead = 'The council met on Monday to review several requests.';
+  const before = 'The chair opened the final item for debate.';
+  const event = 'Riverside Library will close today for repairs.';
+  const filler = 'Members considered requests from each of the surrounding wards. ';
+  const news = '<title>Council dispatch</title><article><p>'+lead+' '+filler.repeat(35)+before+' '+event+' '+filler.repeat(25)+'</p></article>';
+  const [result] = await readAskPages([{url}],{topic:'Riverside Library',fetchImpl:async()=>page(news)});
+  assert.ok(result.excerpt.startsWith(lead));
+  assert.ok(result.excerpt.includes(' … '+before+' '+event));
+  assert.ok(result.excerpt.endsWith('.') && result.excerpt.length<=1600);
 });
 
 test('reads an organizer announcement outside a news site and preserves short event details', async () => {
