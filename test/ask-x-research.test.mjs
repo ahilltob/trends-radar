@@ -258,3 +258,40 @@ test('worldwide legacy posts cannot substitute for regional evidence when X News
   assert.equal(answer.researchStatus,'context');
   assert.deepEqual(answer.sources.map(s=>s.url),[report.url]);
 });
+
+const modi={...sample,observation:{...sample.observation,title:'Modi'},posts:[
+  {...sample.posts[0],text:'His planned visit to Canada includes talks about the trade agreement.'}
+]};
+const rally={...report,title:'Modi to attend farm rally in Punjab',excerpt:'Narendra Modi is scheduled to address a farm rally in Moga on December 8.'};
+const rallyStory={title:'X News · Modi speech in Moga',url:'https://x.com/i/trending/555',
+  excerpt:'Narendra Modi will address a farm rally in Moga on December 8.',updatedAt:'2026-12-07T23:45:00Z'};
+const visit={...followup,title:'Modi visit to Canada',excerpt:'His planned visit to Canada includes talks on the trade agreement.'};
+const lookupRally=async()=>({status:'matched',stories:[rallyStory]});
+
+test('news citations cannot support claims about regional posts, including clauses joined to a real news event',async()=>{
+  const mixed='Narendra Modi’s scheduled December 8 rally may be prompting attention, though the supplied Canadian posts also point to his planned visit to Canada.';
+  const {answer,calls}=await run({postSample:{...modi,posts:[]},outputs:[discovered(rally),discovered(visit),generated(
+    {kind:'likely_trigger',statement:mixed,support:[{sourceId:1,quote:rally.excerpt},{sourceId:3,quote:rallyStory.excerpt}]},
+    {kind:'reported_context',statement:'Canadian posts describe a new election result.',support:[{sourceId:1,quote:rally.excerpt}]})],
+    pages:[rally,visit],overrides:{searchXNews:lookupRally,loadRegionalPosts:async()=>modi}});
+  assert.match(JSON.parse(calls[1].input[0].content).localAlternatives[0],/visit to Canada/);
+  assert.equal(answer.researchStatus,'context');
+  assert.match(answer.answer,/farm rally in Moga/);
+  assert.match(answer.answer,/One sampled post discusses his planned visit to Canada\. \[2\]/);
+  assert.deepEqual(answer.sources.map(source=>source.url),[rally.url,'https://x.com/i/web/status/123']);
+  assert.doesNotMatch(answer.answer,/may be prompting|supplied Canadian posts|election result/);
+});
+
+test('verified discussion of another event favors independently supported local context over a competing X News story',async()=>{
+  const {answer}=await run({postSample:modi,pages:[rally,visit],outputs:[discovered(rally),discovered(visit),generated(
+    {kind:'likely_trigger',statement:'The farm rally in Moga may explain this trend.',support:[
+      {sourceId:1,quote:rally.excerpt},{sourceId:3,quote:rallyStory.excerpt}]},
+    {kind:'likely_trigger',statement:'The planned visit may explain attention around the trade agreement.',support:[
+      {sourceId:2,quote:visit.excerpt},{sourceId:4,quote:modi.posts[0].text}]},
+    {kind:'discussion',statement:'the trade agreement',support:[{sourceId:4,quote:modi.posts[0].text}]})],
+    overrides:{searchXNews:lookupRally}});
+  assert.equal(answer.researchStatus,'explained');
+  assert.match(answer.answer,/The planned visit may explain/);
+  assert.doesNotMatch(answer.answer,/farm rally/);
+  assert.deepEqual(answer.sources.map(source=>source.url),[visit.url,'https://x.com/i/web/status/123']);
+});

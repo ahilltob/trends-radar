@@ -158,7 +158,8 @@ test('old unresolved charges and unexpired cooldowns cannot be bypassed by the b
   assert.equal(paid(),1);
 });
 
-test('one national trend can have separate Ontario and Canada samples without mixing cache entries',async t=>{
+for (const firstScope of ['Canada','Ontario','concurrent']) {
+test('Canada and Ontario share one national sample with '+firstScope+' first',async t=>{
   const {store}=fixture();
   const vancouver = {id:'van',name:'Vancouver',full_name:'Vancouver, BC',country_code:'CA',place_type:'city'};
   const hamilton = {id:'ham',name:'Hamilton',full_name:'Hamilton, ON',country_code:'CA',place_type:'city'};
@@ -166,14 +167,56 @@ test('one national trend can have separate Ontario and Canada samples without mi
     {...post(176),place:hamilton}]);
   const read = createXPostReader({env,store,xClient:{fetchPosts},now:()=>Date.parse(time(185))});
   const options = {placeId:'CA',observedAt:time(180)};
-  const province = await read(id,{...options,postPlaceId:'CA-ON'});
+  const national = ()=>read(id,options);
+  const ontario = ()=>read(id,{...options,postPlaceId:'CA-ON'});
+  let canada, province;
+  if (firstScope === 'concurrent') [canada,province] = await Promise.all([national(),ontario()]);
+  else if (firstScope === 'Ontario') { province = await ontario(); canada = await national(); }
+  else { canada = await national(); province = await ontario(); }
   assert.deepEqual(province.postRegion,{id:'CA-ON',name:'Ontario',kind:'province',country:'CA'});
   assert.equal(province.locationId,'x-ca');
   assert.deepEqual(province.posts.map(p=>p.id),['179','176']);
-  assert.deepEqual((await read(id,options)).posts.map(p=>p.id),['179','178','176']);
-  assert.deepEqual((await read(id,{...options,postPlaceId:'CA-ON'})).posts,province.posts);
+  assert.deepEqual(canada.posts.map(p=>p.id),['179','178','176']);
+  assert.deepEqual(canada.postRegion,{id:'CA',name:'Canada',kind:'country',country:'CA'});
+  assert.deepEqual((await ontario()).posts,province.posts);
+  assert.deepEqual((await read(id,{...options,postPlaceId:'CA-ON',mode:'replay',asOf:time(184)})).posts,[]);
+  assert.deepEqual((await read(id,{...options,postPlaceId:'CA-ON',mode:'replay',asOf:time(186)})).posts,province.posts);
   await assert.rejects(read(id,{...options,postPlaceId:'US-NY'}),/post region/);
-  assert.equal(fetchPosts.mock.callCount(),2);
+  assert.equal(fetchPosts.mock.callCount(),1);
+  assert.equal(fetchPosts.mock.calls[0].arguments[2].kind,'country');
+  assert.equal(store.savedXPosts.size,1);
+});
+}
+
+test('a stored subdivision-only batch serves that view and cannot stand in for country or sibling results',async()=>{
+  const {reader,store,paid} = fixture();
+  const options = {placeId:'CA',observedAt:time(180)};
+  const key = 'live-geo_'+createHash('sha256').update(JSON.stringify([id,'x-ca',time(120),'CA-ON'])).digest('hex');
+  store.savedXPosts.set(key,{posts:[post(170)],fetchedAt:time(181)});
+  const read = reader();
+  const province = await read(id,{...options,postPlaceId:'CA-ON'});
+  assert.deepEqual(province.posts,[post(170)]);
+  assert.equal(province.fetchedAt,time(181));
+  assert.equal((await read(id,{...options,postPlaceId:'CA-QC',savedOnly:true})).fetchedAt,null);
+  assert.equal((await read(id,{...options,savedOnly:true})).fetchedAt,null);
+  assert.equal(paid(),0);
+  const canada = await read(id,options);
+  assert.deepEqual(canada.posts,[post(179)]);
+  assert.equal(paid(),1);
+  assert.deepEqual((await read(id,{...options,postPlaceId:'CA-ON',mode:'replay',asOf:time(182)})).posts,[post(170)]);
+  store.savedXPosts.delete(key);
+  assert.deepEqual((await read(id,{...options,postPlaceId:'CA-ON',savedOnly:true})).posts,[post(179)]);
+});
+
+test('a pending or ambiguous earlier subdivision request does not start a second dispatch for that view',async()=>{
+  const {reader,store,paid}=fixture();
+  const key='live-geo_'+createHash('sha256').update(JSON.stringify([id,'x-ca',time(120),'CA-ON'])).digest('hex');
+  const options={placeId:'CA',postPlaceId:'CA-ON',observedAt:time(180)};
+  for (const state of ['uncertain','pending','retry']) {
+    store.savedXPosts.set(key,{state,retryAt:time(200)});
+    await assert.rejects(reader()(id,options),err=>err.status === 503);
+  }
+  assert.equal(paid(),0);
 });
 
 test('oversized geographic queries reject before any collection and moderately long city topics still require a city tag',async t=>{

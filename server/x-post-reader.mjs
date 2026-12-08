@@ -96,6 +96,9 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     if (store.externalScheduler) {
       return fetchCachedXPosts({topicId:key,title,fetchPosts,request:store.request,token:env.RADAR_X_CACHE_TOKEN});
     }
+    // Another request may have completed between the initial check and collection.
+    const completed = localPosts.get(key);
+    if (Array.isArray(completed?.posts)) return {...completed,cached:true};
     const cached = pending.has(key);
     if (!cached) {
       const lookup = (async () => {
@@ -138,15 +141,25 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     // A failed post lookup still leaves Ask a verified topic, feed and search window.
     onEpisode?.(result);
     const episodeIds = [id,locationId,runStartedAt];
-    const key = 'live-geo_'+createHash('sha256').update(JSON.stringify([...episodeIds,postRegion.id])).digest('hex');
-    const batch = (await readBatches([key]))[key];
+    // A subdivision uses the same upstream query as its country. Keep the
+    // complete country-tagged sample and filter it only when serving a view.
+    const searchRegion = region.kind === 'city' ? region : xPostRegion('x-'+region.country.toLowerCase());
+    const geoKey = place => 'live-geo_'+createHash('sha256').update(JSON.stringify([...episodeIds,place])).digest('hex');
+    const key = geoKey(searchRegion.kind === 'country' ? searchRegion.country : searchRegion.id);
+    const viewKey = geoKey(postRegion.id);
+    // Some earlier searches stored only the matching province/state rows.
+    // Preserve those snapshots for their original region, including in Replay.
+    const keys = viewKey === key ? [key] : [viewKey,key];
+    const batches = await readBatches(keys);
     const ready = batch => Array.isArray(batch?.posts) && Number.isFinite(Date.parse(batch.fetchedAt)) &&
       (!replay || Date.parse(batch.fetchedAt) <= cutoff);
-    if (ready(batch)) return {...result,posts:datedPosts(batch,start,end,region),fetchedAt:batch.fetchedAt,cached:true};
+    const available = keys.map(k=>batches[k]).find(ready);
+    if (available) return {...result,posts:datedPosts(available,start,end,region),fetchedAt:available.fetchedAt,cached:true};
     const empty = {...result,posts:[],fetchedAt:null,cached:false};
     if (readOnly) return empty;
     if (!paidEnabled(env)) throw fail('Paid X collection is off.',503);
     if (!env.X_BEARER_TOKEN?.trim()) throw fail('The X bearer token is missing.',503);
+    if (viewKey !== key) checkPriorClaim(batches[viewKey],clock);
     if (end < clock-7*day+60_000) return empty;
     if (!episode.current) {
       if (!observedAt || end < clock-2*hour) return empty;
@@ -160,8 +173,8 @@ export function createXPostReader({env,store,xClient,now=Date.now}) {
     for (const entry of Object.values(previous)) checkPriorClaim(entry,clock);
     signal?.throwIfAborted();
     const searchWindow = {start:iso(Math.max(start,clock-7*day+60_000)),end:iso(Math.min(end,clock-15_000))};
-    regionalPostQuery(title,region); // Reject an oversized query before recording a paid claim.
-    const found = await collect(key,title,searchWindow,region);
+    regionalPostQuery(title,searchRegion); // Reject an oversized query before recording a paid claim.
+    const found = await collect(key,title,searchWindow,searchRegion);
     return {...result,...found,posts:datedPosts(found,start,end,region)};
   };
 }

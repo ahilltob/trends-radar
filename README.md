@@ -98,7 +98,7 @@ The server saves successful and failed polls in daily journals under **.radar-da
 
 Opening Live, selecting a place, and replaying a story use saved snapshots. With paid X reads enabled, **Why?** can look up matching X News stories and fetch up to ten posts tagged in the selected region. Clicking the trend title opens the same regional post sample. A geotag identifies the place attached to a post. People can discuss a trend without tagging their location, so a regional search can be empty. On province and state pages, the X list shows its national ranking while the post search uses the selected province or state. Replay uses regional examples already saved by the selected time.
 
-For a province or state, the app checks the place on up to ten country-tagged search results and keeps the ones it can locate in that subdivision. An empty sample means none of the checked results had a matching place.
+For a province or state, the app checks the place on up to ten country-tagged search results and keeps the ones it can locate in that subdivision. The national list and its subdivision views share that saved search for the same trend run. An empty sample means none of the checked results had a matching place.
 
 ### Alternative Node hosting
 
