@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { fetchCachedXPosts } from '../server/x-post-cache.mjs';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const token='x'.repeat(43);
 function cacheFixture() {
@@ -21,7 +22,7 @@ function cacheFixture() {
   };
   return fixture;
 }
-const run=(request,fetchPosts)=>fetchCachedXPosts({topicId:'live-c3Rvcnk',title:'Story',token,request,fetchPosts});
+const run=(request,fetchPosts)=>fetchCachedXPosts({topicId:'live-c3Rvcnk',title:'Story',token,request,fetchPosts,pendingTimeoutMs:1500});
 
 test('separate serverless readers reuse a concurrent, successful empty X lookup', async()=>{
   const db=cacheFixture();
@@ -42,6 +43,16 @@ test('storage must be authorized before a paid read; ambiguous reads cannot trig
   await assert.rejects(run(db.request,lookup),/connection closed/);
   await assert.rejects(run(db.request,lookup),/needs review/);
   assert.equal(calls,1);
+});
+
+test('overlapping cross-instance clicks wait for a slower upstream result',async()=>{
+  const db=cacheFixture();
+  let calls=0;
+  const fetchPosts=async()=>{ calls++; await delay(950); return [{id:'1'}]; };
+  const [first,second]=await Promise.all([run(db.request,fetchPosts),run(db.request,fetchPosts)]);
+  assert.equal(calls,1);
+  assert.deepEqual(first.posts,second.posts);
+  assert.equal(second.cached,true);
 });
 
 test('only the database write may repeat after a paid result with uncertain persistence', async()=>{

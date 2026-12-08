@@ -41,9 +41,11 @@ function sourceLink(source, label, onReplay) {
 
 function evidenceAnswer(result, onReplay) {
   const card = element('article','ask-answer');
-  const label = {sample:'Offline sample', saved:'Saved feeds', ai:'Trends Radar AI'}[result.mode] || 'Trends Radar';
-  card.append(element('strong','ask-byline',label));
   const entries = Array.isArray(result.sources) ? result.sources : [];
+  const savedLabel = result.evidenceType === 'x_posts' && entries.some(source => /^https:\/\/x\.com\//i.test(source.url || ''))
+    ? 'Saved X posts' : 'Saved feeds';
+  const label = {sample:'Offline sample', saved:savedLabel, ai:'Trends Radar AI'}[result.mode] || 'Trends Radar';
+  card.append(element('strong','ask-byline',label));
   const body = element('p','ask-answer-text');
   for (const portion of result.answer.split(/(\[\d+\])/)) {
     const number = /^\[(\d+)\]$/.exec(portion)?.[1];
@@ -104,7 +106,8 @@ export function mountAsk({onReplay}) {
     start.hidden = true;
     turns.setAttribute('aria-busy','true');
     turns.append(element('p','ask-question',question));
-    progress.textContent = 'Checking the saved records…';
+    progress.textContent = !sample && scope.source === 'x' && scope.topicId && question === 'Why is this trending?'
+      ? 'Checking X posts for this trend…' : 'Checking the saved records…';
     progress.scrollIntoView({block:'nearest'});
     const controller = new AbortController();
     const pending = {controller, question, timeout:setTimeout(() => controller.abort(), 75_000)};

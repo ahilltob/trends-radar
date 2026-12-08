@@ -5,6 +5,7 @@ import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget
 import { createAskUsage } from './ask-usage.mjs';
 import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
+import { answerWithPostExcerpts, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
 
 const maxBytes = 24 * 1024;
 const bad = (message, status = 400) => Object.assign(new Error(message), {status});
@@ -72,6 +73,11 @@ async function parseBody(request, readerToken) {
     asOf = new Date(Math.min(Date.parse(asOf), Date.parse(map.asOf))).toISOString();
   }
   const context = {mode:map.mode, source:map.source, asOf};
+  if (map.observedAt != null && context.source === 'x') {
+    if (typeof map.observedAt !== 'string' || !/^\d{4}-\d\d-\d\dT.*(?:Z|[+-]\d\d:\d\d)$/i.test(map.observedAt) ||
+        !Number.isFinite(Date.parse(map.observedAt))) throw bad('Select a valid X feed snapshot.');
+    context.observedAt = new Date(map.observedAt).toISOString();
+  }
   for (const field of ['topicId', 'topicTitle', 'placeId', 'placeName', 'country']) context[field] = textField(map[field], 512);
   const history = body.history ?? [];
   if (!Array.isArray(history) || history.length > 8) throw bad('Conversation is too long.');
@@ -83,7 +89,7 @@ async function parseBody(request, readerToken) {
 }
 
 export async function sendAsk(request, response, {
-  store, env, readNews, googleLocations, reserve = reserveAskBudget, settle = settleAskBudget, run = runAskAgent
+  store, env, readNews, readXPosts, googleLocations, reserve = reserveAskBudget, settle = settleAskBudget, run = runAskAgent
 }) {
   const reply = (status, value) => {
     response.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'});
@@ -97,15 +103,24 @@ export async function sendAsk(request, response, {
     return reply(405, {error:'Send a question with POST.'});
   }
   if (!/^application\/json(?:\s*;|$)/i.test(request.headers?.['content-type'] || '')) return reply(415, {error:'Send the question as JSON.'});
-  if (request.headers?.['sec-fetch-site'] === 'cross-site') return reply(403, {error:'Open Ask from the Trends Radar map.'});
+  const {origin,host,'sec-fetch-site':site} = request.headers || {};
+  if (site === 'cross-site' || (origin && origin !== 'http://'+host && origin !== 'https://'+host)) {
+    return reply(403, {error:'Open Ask from the Trends Radar map.'});
+  }
   let input;
   try { input = await parseBody(request, env.RADAR_READ_TOKEN); }
   catch (error) { return reply(error.status || 400, {error:error.message}); }
   try {
-    if (store.externalScheduler) await store.refresh();
+    // The post reader verifies the selected feed itself. A post question needs
+    // neither the full rank archive nor an older publisher-based explanation.
+    const postSample = isXPostQuestion(input) ? await loadAskPostSample(input,readXPosts) : null;
+    if (postSample && (input.savedOnly || !postSample.posts.some(post=>post.substantive))) {
+      return reply(200,answerWithPostExcerpts(postSample,input.context));
+    }
+    if (!postSample && store.externalScheduler) await store.refresh();
     const records = createAskRecords({store, readNews, googleLocations});
     const lookup = args => records(args, input.context);
-    const episode = !input.savedOnly && typeof store.request === 'function' && env.RADAR_READ_TOKEN
+    const episode = !postSample && !input.savedOnly && typeof store.request === 'function' && env.RADAR_READ_TOKEN
       ? await findAskEpisode({...input,lookup}) : null;
     const cache = {episode,env,request:store.request};
     const useCached = entry => withFeedObservation(entry.explanation,
@@ -127,7 +142,7 @@ export async function sendAsk(request, response, {
       const usage = createAskUsage();
       let answer;
       try {
-        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode});
+        answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';
@@ -144,6 +159,11 @@ export async function sendAsk(request, response, {
         }
         return reply(200,finalizeResearchAnswer(answer,input.context,env.RADAR_READ_TOKEN));
       }
+    }
+    if (postSample) {
+      const postNotice = {disabled:'AI summaries are off.',limit:'The remaining monthly AI allowance was too low to summarize these posts.',
+        unavailable:'The AI allowance could not be checked.'}[budget.reason] || notice;
+      return reply(200,answerWithPostExcerpts(postSample,input.context,postNotice,budget.reserved && !notice));
     }
     if (!input.savedOnly && isTopicDetail(input.question,input.context,input.priorResearch)) {
       return reply(200,{mode:'saved',partial:true,sources:[],answer:'The saved feed records do not answer that question.',

@@ -9,6 +9,7 @@ import { unpackLiveReport } from './observation-wire.mjs';
 import { mountNews, headlineExpiry } from './news.mjs';
 import { mountAsk } from './ask-ui.mjs';
 import { mountFeedNotice } from './feed-notice.mjs';
+import { trendContext, xPostsPath } from './trend-context.mjs';
 
 const $ = id => document.getElementById(id);
 const asset = path => globalThis.TRENDS_RADAR_ASSETS?.[path] || path;
@@ -27,7 +28,6 @@ const kindNames = {country:'Country',province:'Province',territory:'Territory',s
 const state = {data:SAMPLE,view:'live',source:'both',topicId:'aurora',now:Date.parse(SAMPLE.initialTime),start:Date.parse(SAMPLE.start),
   end:Date.parse(SAMPLE.end),country:'all',level:'all',selectedId:null,speed:1,playing:false,search:''};
 let frame = [], places = [], replayRows = [], interval, liveRefresh, modeVersion = 0, dialogVersion=0;
-const postCache = new Map();
 const rankCache = new Map();
 let rankRevision = '', currentHistory = null, rankById = new Map();
 const sampleIndex = indexReport(SAMPLE);
@@ -467,21 +467,33 @@ function showGuide(){
   modal('Tuesday demo guide','<ol><li>In <strong>Live</strong>, open <strong>Canada</strong> to compare its national Google and X lists. Each list shows its latest snapshot time. You can also scroll in from the opening map to reveal provinces and states.</li><li>Click <strong>Ontario</strong> for provincial searches. Zoom closer and click <strong>Toronto</strong> or <strong>Ottawa</strong> for its city feed. Scroll out to return to a wider view. Click an X topic to see example posts.</li><li>Choose <strong>Replay</strong> beside a topic. Press <strong>Play</strong> in <strong>Overlay</strong> to see Google and X together. You can switch layers or scrub the shared clock.</li><li>Open <strong>Headlines</strong> and choose <strong>Compare</strong> on a headline. Compare its publication time with the first saved Google and X sightings nearby in time. Choose <strong>Open replay</strong> to follow the topic on the map. Gold diamonds mark publisher timestamps.</li></ol><p>Colour shows the topic’s position in each feed at the replay time. Red means #1. The same position has the same colour on both sources. Select a country, region, metro circle or city diamond for its position, snapshot time and <strong>first seen in this feed</strong>.</p><p>Sample headlines, outlets, snapshots and posts are fictional. All times are Eastern.</p>');
 }
 async function viewPosts(topicId){
-  const topic=reportIndex.topics.get(topicId); if(!topic)return;
-  const sample=isSample();const key=state.data.mode+'|'+topic.id;
-  const version=modal(topic.title,'<p>Loading posts…</p>');
+  const context=selectedTrendContext(topicId,'x');
+  if(!context.topicId)return;
+  const sample=isSample();
+  const version=modal(context.topicTitle,'<p>Loading posts…</p>');
   try{
-    if(!postCache.has(key))postCache.set(key,sample?Promise.resolve({posts:SAMPLE_POSTS[topic.id] || []}):readApi('/api/x/posts?topic='+encodeURIComponent(topic.id)).catch(err=>{postCache.delete(key);throw err;}));
-    const {posts}=await postCache.get(key);
+    const {posts,window:period}=sample
+      ? {posts:(SAMPLE_POSTS[topicId] || []).filter(post=>post.createdAt <= (context.observedAt || context.asOf))}
+      : await readApi(xPostsPath(context));
     if(dialogVersion!==version)return;
-    const intro=sample?'Fictional sample X posts.':'Recent posts tagged in Canada or the U.S., fetched on click. These examples can be newer than the replay time.';
-    $('dialog-content').innerHTML='<p>'+intro+'</p>'+posts.map(post=>{
+    const stamp=value=>shortDate.format(new Date(value))+' at '+formatTime(value)+' ET';
+    const intro=sample?'Fictional sample X posts.':'Matching X posts tagged in Canada or the U.S.';
+    const range=period?.start && period?.end?' The search covered '+stamp(period.start)+' to '+stamp(period.end)+'.':'';
+    const cards=posts.map(post=>{
       const url=/^https:\/\/x\.com\/i\/web\/status\/\d+$/.test(post.url||'')?post.url:null;
-      return '<article class="post-card"><b>'+esc(post.author || 'X user')+'</b><small>'+esc(post.username?'@'+post.username.replace(/^@/,''):'')+'</small><p>'+esc(post.text)+'</p>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open on X</a>':'')+'</article>';}).join('')+(posts.length?'':'<p>No matching geotagged posts were returned.</p>');
+      const handle=post.username?'@'+post.username.replace(/^@/,''):'';
+      const posted=Number.isFinite(Date.parse(post.createdAt))?stamp(post.createdAt):'';
+      const byline=[handle,posted].filter(Boolean).join(' · ');
+      return '<article class="post-card"><b>'+esc(post.author || 'X user')+'</b><small>'+esc(byline)+'</small>'
+        +'<p>'+esc(post.text)+'</p>'+(url?'<a href="'+esc(url)+'" target="_blank" rel="noopener noreferrer">Open on X</a>':'')+'</article>';
+    }).join('');
+    const empty=context.mode==='replay'?'No saved posts are available for this trend at the replay time.'
+      :'No matching posts were found for this trend window.';
+    $('dialog-content').innerHTML='<p>'+esc(intro+range)+'</p>'+(cards || '<p>'+empty+'</p>');
   }catch(err){if(dialogVersion===version)$('dialog-content').innerHTML='<p>'+esc(err.message)+'</p>';}
   if(dialogVersion===version && state.view==='live'){
     $('dialog-content').insertAdjacentHTML('beforeend','<button type="button" class="dialog-action" id="dialog-replay">Replay this topic</button>');
-    $('dialog-replay').onclick=()=>replayTopic(topic.id);
+    $('dialog-replay').onclick=()=>replayTopic(topicId);
   }
 }
 function allSightings(){
@@ -644,20 +656,21 @@ $('map-detail').onclick=e=>{if(e.target.closest('[data-detail-close]')){state.se
   }
   focusMap($('map'),loc);
 }};
-function openAsk(topicId, source, question) {
-  pause();
-  closeMenus();
+function selectedTrendContext(topicId, source) {
   const replay = state.view === 'replay';
   const place = replay ? locationIndex.get(state.selectedId) : state.view === 'live' ? liveController.selectedPlace() : null;
   const country = place?.country || (replay && state.country !== 'all' ? state.country : null);
   const topic = reportIndex.topics.get(topicId || (replay ? state.topicId : null));
   const asOf = replay ? state.now : isSample() ? Date.parse(SAMPLE.end) : Date.now();
-  ask.open({
+  return trendContext({
     mode:replay ? 'replay' : 'live', source:source || (replay ? state.source : 'both'),
-    topicId:topic?.id || null, topicTitle:topic?.title || null,
-    placeId:place?.id || null, placeName:place?.name || null, country,
-    asOf:new Date(asOf).toISOString()
-  }, isSample(), question);
+    topic, place, country, asOf, latestFeeds:state.data.latestFeeds, rank:replay && rankById.get(place?.id)
+  });
+}
+function openAsk(topicId, source, question) {
+  pause();
+  closeMenus();
+  ask.open(selectedTrendContext(topicId,source),isSample(),question);
 }
 function openAskReplay(citation) {
   if (!reportIndex.topics.has(citation.topicId)) return;

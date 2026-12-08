@@ -18,7 +18,8 @@ export function hostedRoute(pathname) {
     try {
       // Keep already-applied pages if a later one fails during a cold start.
       store ??= hostedStore(pathname);
-      app ??= createRadarServer({ store }).catch(error => {
+      // Ask loads the journal only for questions that need feed history.
+      app ??= createRadarServer({ store, loadOnStart:pathname !== '/api/ask' }).catch(error => {
         app = undefined;
         throw error;
       });

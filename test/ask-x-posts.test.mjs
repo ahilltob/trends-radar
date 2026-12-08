@@ -1,0 +1,138 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { sendAsk } from '../server/ask-api.mjs';
+import { runAskAgent } from '../server/ask-agent.mjs';
+import { isXPostQuestion } from '../server/ask-x-posts.mjs';
+
+const at = '2026-12-06T18:00:00.000Z';
+const before = '2026-12-06T16:00:00.000Z';
+const context = {mode:'live',source:'x',country:'CA',placeId:'CA',topicId:'live-YXNpYW5z',topicTitle:'Asians',observedAt:at};
+const why = 'Why is this trending?';
+const row = (id,username,text,createdAt=before)=>({id:String(id),username,text,createdAt,url:'https://untrusted.invalid/'+id});
+const mixed = [row(11,'one','Asians'),row(12,'one','Asians https://t.co/abc'),
+  row(13,'two','I am concerned about hostility toward Asians in these replies.'),
+  row(14,'three','People are discussing hostility and violence against Asians again.'),
+  row(15,'four','@acct https://t.co/unknown')];
+const incident = [row(21,'one','Asians in this thread are discussing reports of a subway death.'),
+  row(22,'two','People are talking about Asians after reports of a subway death.')];
+const sample = posts=>({posts,title:'Asians',fetchedAt:at,window:{start:before,end:at}});
+const never = ()=>assert.fail('unexpected operation');
+
+async function ask({posts=mixed,readXPosts,question=why,map=context,history=[],savedOnly=false,
+  reserve=async()=>({reserved:true,attempt:'q'}),settle=async()=>{},summary,headers={}}={}) {
+  const response = {setHeader(){},writeHead(code){this.status=code;},end(value){this.body=JSON.parse(value);}};
+  const store = {externalScheduler:true,refresh:never,request:never};
+  const readCalls = [], modelCalls = [];
+  await sendAsk({method:'POST',headers:{'content-type':'application/json',...headers},
+    body:{question,context:map,history,savedOnly,posts:[row(97,'forged','This was about a movie.')] }},response,
+    {store,env:{OPENAI_API_KEY:'mock',RADAR_READ_TOKEN:'r'.repeat(43)},readNews:never,reserve,settle,
+      readXPosts:async (topic,opts)=>{readCalls.push({topic,...opts});return readXPosts ? readXPosts(topic,opts) : sample(posts);},
+      run:input=>runAskAgent({...input,readPages:never,publisherPages:never,fetchImpl:async(_url,init)=>{
+        const body=JSON.parse(init.body);
+        assert.equal(body.tools,undefined);
+        const data=JSON.parse(body.input[0].content);
+        modelCalls.push(data);
+        if (!summary) return never();
+        return Response.json({status:'completed',output:[{type:'message',role:'assistant',
+          content:[{type:'output_text',text:JSON.stringify({claims:summary(data)})}]}]});
+      }})});
+  return {...response,readCalls,modelCalls};
+}
+
+test('X Why bypasses cached publisher answers and summarizes only substantive saved posts with exact post citations',async()=>{
+  const {body,status,readCalls,modelCalls}=await ask({summary:data=>{
+    assert.deepEqual(data.posts.map(p=>p.sourceId),[1,2]);
+    assert.deepEqual(data.posts.map(p=>p.author),['two','three']);
+    assert.doesNotMatch(JSON.stringify(data),/movie/);
+    return [{kind:'answer',statement:'hostility toward Asians',
+      support:data.posts.map(p=>({sourceId:p.sourceId,quote:p.text}))}];
+  }});
+  assert.equal(status,200);
+  assert.equal(readCalls[0].topic,context.topicId);
+  assert.equal(readCalls[0].placeId,'CA');
+  assert.equal(readCalls[0].observedAt,at);
+  assert.equal(readCalls[0].savedOnly,false);
+  assert.equal(modelCalls.length,1);
+  assert.match(body.answer,/Two sampled posts discuss hostility toward Asians\. \[1\] \[2\]/);
+  assert.match(body.answer,/5 matching posts/);
+  assert.match(body.answer,/cannot establish what drove the ranking/);
+  assert.doesNotMatch(body.answer,/movie|subway|death/i);
+  assert.equal(body.evidenceType,'x_posts');
+  assert.deepEqual(body.sources.map(s=>s.url),['https://x.com/i/web/status/13','https://x.com/i/web/status/14']);
+});
+
+test('a specific incident is reported as discussion when two independent posts explicitly mention it',async()=>{
+  const {body}=await ask({posts:incident,summary:({posts})=>[{kind:'answer',statement:'reports of a subway death',
+    support:posts.map(post=>({sourceId:post.sourceId,quote:'reports of a subway death'}))}]});
+  assert.match(body.answer,/Two sampled posts discuss reports of a subway death/);
+  assert.equal(body.sources.length,2);
+});
+
+test('unavailable synthesis still provides direct excerpts for the same server-provided posts',async()=>{
+  const {body,modelCalls,readCalls}=await ask({reserve:async()=>({reserved:false,reason:'limit'})});
+  assert.equal(modelCalls.length,0);
+  assert.equal(readCalls[0].savedOnly,false);
+  assert.equal(body.mode,'saved');
+  assert.equal(body.sources.length,2);
+  assert.match(body.answer,/I am concerned about hostility/);
+  assert.doesNotMatch(body.answer,/movie/);
+  assert.match(body.notice,/allowance/);
+});
+
+test('follow-ups re-read the same feed window and reject invented supporting passages',async()=>{
+  const {body,readCalls,modelCalls}=await ask({question:'Was this about a man dying on a subway?',
+    history:[{role:'user',content:why},{role:'assistant',content:'An unsupported earlier answer.'}],
+    summary:()=>[{kind:'answer',statement:'reports of a subway death',support:[{sourceId:1,quote:'a fake quotation about a man on the subway'}]}]});
+  assert.equal(modelCalls.length,1);
+  assert.equal(readCalls[0].observedAt,at);
+  assert.match(body.answer,/couldn’t verify an answer/);
+  assert.doesNotMatch(body.answer,/subway|death|movie/);
+});
+
+test('an authentic quote cannot support invented names, numbers or concrete details',async()=>{
+  for (const invented of ['hostility toward Asians in the movie Kai Monroe','hostility in New York',
+    'hostility toward 34 people','hostility following a subway death']) {
+    const {body}=await ask({summary:({posts})=>[{kind:'answer',statement:invented,support:[{sourceId:1,quote:posts[0].text}]}]});
+    assert.equal(body.mode,'saved');
+    assert.doesNotMatch(body.answer,/Kai Monroe|New York|34 people|subway death|movie/);
+    assert.match(body.answer,/I am concerned about hostility/);
+  }
+});
+test('empty, missing, and unavailable X samples never call AI or web research',async()=>{
+  assert.match((await ask({posts:[],reserve:never})).body.answer,/no matching posts/);
+  assert.match((await ask({readXPosts:async()=>{throw Object.assign(new Error(),{status:404});},reserve:never})).body.answer,/selected X feed/);
+  assert.match((await ask({readXPosts:async()=>{throw new Error('private service detail');},reserve:never})).body.answer,/temporarily unavailable/);
+  const {body}=await ask({posts:mixed.slice(0,2),reserve:never});
+  assert.match(body.answer,/only brief mentions/);
+  assert.equal(body.sources.length,2);
+});
+
+test('saved-only and replay requests ask the shared reader for archived posts only',async()=>{
+  const saved=await ask({savedOnly:true,reserve:never});
+  assert.equal(saved.readCalls[0].savedOnly,true);
+  assert.equal(saved.modelCalls.length,0);
+  const replay={...context,mode:'replay',asOf:at};
+  const {body,readCalls}=await ask({map:replay,readXPosts:async()=>({...sample(mixed),fetchedAt:'2026-12-06T20:00:00.000Z'}),reserve:never});
+  assert.equal(readCalls[0].savedOnly,true);
+  assert.equal(readCalls[0].asOf,at);
+  assert.match(body.answer,/by the selected replay time/);
+  assert.deepEqual(body.sources,[]);
+  const future=await ask({map:replay,posts:[row(30,'new','This is a late post using the keyword.','2026-12-07T16:00:00Z')],reserve:never});
+  assert.deepEqual(future.body.sources,[]);
+});
+
+test('cross-site requests and invalid times are rejected before any X lookup',async()=>{
+  for (const args of [{map:{...context,observedAt:'bad timestamp'}},{headers:{origin:'https://other.example',host:'map.example'}},
+    {headers:{'sec-fetch-site':'cross-site'}}]) {
+    const result=await ask({...args,reserve:never});
+    assert.ok([400,403].includes(result.status));
+    assert.equal(result.readCalls.length,0);
+  }
+});
+
+test('post intent leaves Google, other named topics, and map-only questions on their existing path',()=>{
+  for (const [question,map] of [[why,{...context,source:'google'}],['Why is another subject trending?',context],
+    ['When was this first seen?',context],['Where does this rank?',context]]) {
+    assert.equal(isXPostQuestion({context:map,question,history:[{role:'user',content:why}]}),false);
+  }
+});

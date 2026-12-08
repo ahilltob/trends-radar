@@ -29,7 +29,7 @@ test('the API carries only authenticated publisher evidence into the next questi
   const store = new RadarStore();
   async function ask(body, run) {
     const response = {writeHead(status){this.status=status;},end(text){this.body=JSON.parse(text);}};
-    await sendAsk({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,context})},
+    await sendAsk({method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({...body,context:{...context,source:'google'}})},
       response,{store,env:{RADAR_READ_TOKEN:key},readNews:async()=>({headlines:[]}),
         reserve:async()=>({reserved:true,attempt:'test'}),settle:async()=>{},run});
     assert.equal(response.status,200);

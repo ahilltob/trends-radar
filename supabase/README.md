@@ -113,4 +113,4 @@ insert into radar_internal.x_cache_keys(token_hash)
 values (decode('YOUR_64_CHARACTER_DATABASE_HASH','hex')) on conflict do nothing;
 ```
 
-An explicit click can now retrieve up to ten posts for a previously collected X topic. All web server instances reuse its saved result, including an empty list. A network failure after dispatch can leave a lookup awaiting review. The server retains that claim to prevent duplicate paid reads. Check the outcome in X before clearing a specific claim for a new paid attempt. The private `radar_internal.x_post_cache` table can be cleared by the operator after the demo.
+Clicking a live X trend or asking **Why?** about it can retrieve up to ten posts. Both actions share the saved result for that occurrence across web server instances, including an empty list. Replay reads previously saved examples. A network failure after dispatch can leave a lookup awaiting review. The server retains that claim to prevent duplicate paid reads. Check the outcome in X before clearing a specific claim for a new paid attempt.

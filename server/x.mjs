@@ -240,13 +240,14 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
     return result
   }
 
-  async function searchPosts(title) {
+  async function searchPosts(title, window) {
     // Quoting the text treats multiword trend names as one phrase in X search syntax.
     const literal = title.replace(/["\\\p{Cc}]/gu, ' ').replace(/\s+/g, ' ').trim()
     if (!literal) throw serviceError('No searchable X topic was supplied.', 400)
     const term = /^#[\p{L}\p{N}_]+$/u.test(literal) ? literal : '"' + literal + '"'
     const payload = await get('/2/tweets/search/recent', 'posts', {
       query: term + ' (place_country:CA OR place_country:US) -is:retweet',
+      ...(window && {start_time:window.start, end_time:window.end, sort_order:'relevancy'}),
       max_results: '10', 'post.fields': 'created_at',
       expansions: 'author_id', 'user.fields': 'name,username',
     })
@@ -262,10 +263,12 @@ export function createXClient({ token = '', enabled = false, fetchImpl = globalT
       })
   }
 
-  async function fetchPosts(topicTitle) {
+  async function fetchPosts(topicTitle, window) {
     checkAccess()
     const title = String(topicTitle ?? '').normalize('NFKC').trim().replace(/\s+/g, ' ')
     if (!title || title.length > 512) throw serviceError('Invalid X topic title.', 400)
+    // Episode requests are shared by the persistent cache across processes.
+    if (window) return searchPosts(title, window)
     const key = title.toLowerCase()
     if (!postSearches.has(key)) {
       // Keep successful empty results too. Concurrent clicks share one paid read.

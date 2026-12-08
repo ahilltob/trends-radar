@@ -12,9 +12,9 @@ const announcement = 'The TS2023 delegation announced a public campaign to exten
 function conversation(kind) {
   const store = new RadarStore();
   const observedAt = new Date(Date.now() - 60_000).toISOString();
-  store.apply({type:'feed',locationId:'x-ca',source:'x',time:observedAt,rows:[{title:'#ExtendTS2023'}]});
+  store.apply({type:'feed',locationId:'CA',source:'google',time:observedAt,rows:[{title:'#ExtendTS2023'}]});
   const [topic] = store.topics.values();
-  const context = {mode:'live',source:'x',country:'CA',placeId:'CA',topicId:topic.id,topicTitle:topic.title};
+  const context = {mode:'live',source:'google',country:'CA',placeId:'CA',topicId:topic.id,topicTitle:topic.title};
   const page = {url:'https://organizer.ca/news/delegation-update',title:'TS2023 delegation update',
     publishedAt:observedAt,excerpt:announcement+' '+purpose};
   const events = [], cache = new Map();

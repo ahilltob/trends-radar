@@ -33,6 +33,7 @@ export class RadarStore {
     this.latestByLocation = { google: new Map(), x: new Map() };
     this.topics = new Map();
     this.xSearchTitles = new Map();
+    this.savedXPosts = new Map();
     this.health = { google: new Map(), x: new Map() };
     this.xLocations = new Map();
     this.currentXLocations = [];
@@ -83,6 +84,12 @@ export class RadarStore {
   apply(event) {
     const { source, time, locationId } = event;
     this.eventsApplied++;
+    if (event.type === 'x-posts') {
+      if (typeof event.cacheKey === 'string' && Array.isArray(event.posts)) {
+        this.savedXPosts.set(event.cacheKey, {posts:event.posts, fetchedAt:time});
+      }
+      return;
+    }
     if (event.type === 'directory') {
       this.directoryCheckedAt = time;
       this.directoryComplete = event.complete !== false;

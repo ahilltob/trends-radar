@@ -140,7 +140,8 @@ test('X polls trends only and concurrent topic clicks share a capped post search
     assert.equal(client.fetchPosts.mock.callCount(), 0);
 
     const clicks = [app.get(postUrl(firstStory)), app.get(postUrl(firstStory))];
-    pending.resolve(Array.from({ length: 12 }, (_, index) => ({ id: String(index), text: 'Fixture post' })));
+    pending.resolve(Array.from({ length: 12 }, (_, index) => ({ id: String(index), text: 'Fixture post',
+      createdAt:new Date(Date.now()-60_000).toISOString() })));
     const [first, overlap] = await Promise.all(clicks);
     assert.equal(first.body.posts.length, 10);
     assert.equal(first.body.cached, false);

@@ -1,7 +1,6 @@
 import { createServer } from 'node:http';
 import { pipeline } from 'node:stream/promises';
-import { fetchCachedXPosts } from './x-post-cache.mjs';
-import { sendXPosts } from './x-posts-api.mjs';
+import { createXPostReader, sendXPosts } from './x-posts-api.mjs';
 import { createReadStream } from 'node:fs';
 import { stat } from 'node:fs/promises';
 import path from 'node:path';
@@ -75,11 +74,12 @@ function cleanError(error) {
 export async function createRadarServer({
   env = process.env,
   store = supabaseConfigured(env) ? createSupabaseStore(env) : new RadarStore(path.resolve(root, env.RADAR_DATA_DIR || '.radar-data')),
+  loadOnStart = true,
   googleLocations = GOOGLE_LOCATIONS,
   readGoogle = fetchGoogleLocation,
   xClient = createXClient({ enabled: enabledFlag(env.X_PAID_COLLECTION_ENABLED), token: env.X_BEARER_TOKEN })
 } = {}) {
-  await store.load();
+  if (loadOnStart) await store.load();
   const googleOn = enabledFlag(env.GOOGLE_LIVE_ENABLED);
   const localNews = store.externalScheduler ? null : createLocalNews({
     directory: store.directory ?? path.resolve(root, env.RADAR_DATA_DIR || '.radar-data'),
@@ -96,7 +96,7 @@ export async function createRadarServer({
   const nextRun = { google: null, x: null };
   const progress = { google: null, x: null };
   const storageErrors = { google: null, x: null };
-  const posts = new Map();
+  const readXPosts = createXPostReader({env, store, xClient});
   let lastDirectory;
   let stopping = false;
 
@@ -276,7 +276,7 @@ export async function createRadarServer({
       return json(response, 400, { error: 'Invalid path.' });
     }
     if (pathname === '/api/ask') {
-      return sendAsk(request, response, {env, store, googleLocations,
+      return sendAsk(request, response, {env, store, googleLocations, readXPosts,
         readNews:(from, to) => localNews ? localNews.read(from, to) : readCloudNews(store, from, to)});
     }
     if (request.method !== 'GET' && request.method !== 'HEAD') {
@@ -288,27 +288,7 @@ export async function createRadarServer({
         localNews ? localNews.read(from, to) : readCloudNews(store, from, to));
     }
     if (pathname === '/api/x/posts') {
-      return sendXPosts(request, response, {
-        env,
-        async findTitle(id) {
-          if (store.externalScheduler) await store.refresh();
-          return store.xSearchTitles.get(id);
-        },
-        async readPosts(id, title) {
-          if (store.externalScheduler) {
-            return fetchCachedXPosts({ topicId: id, title, fetchPosts: xClient.fetchPosts,
-              request: store.request, token: env.RADAR_X_CACHE_TOKEN });
-          }
-          const cached = posts.has(id);
-          if (!cached) {
-            const lookup = xClient.fetchPosts(title).then(result => ({
-              posts: result.slice(0, 10), fetchedAt: isoNow()
-            })).catch(error => { posts.delete(id); throw error; });
-            posts.set(id, lookup);
-          }
-          return { ...await posts.get(id), cached };
-        }
-      });
+      return sendXPosts(request, response, {env, readXPosts});
     }
     if (store.externalScheduler && ['/api/status', '/api/live', '/api/replay'].includes(pathname)) {
       try { await store.refresh(); }

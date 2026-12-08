@@ -5,7 +5,7 @@ const unavailable = message => Object.assign(new Error(message), {status:503});
 
 // Called only after the route checks opt-in, bearer token, origin and the
 // topic's membership in a collected X feed. Supabase arbitrates all instances.
-export async function fetchCachedXPosts({topicId, title, fetchPosts, request, token}) {
+export async function fetchCachedXPosts({topicId, title, fetchPosts, request, token, pendingTimeoutMs=18_000}) {
   if (!/^[A-Za-z0-9_-]{43}$/.test(token || '') || typeof request !== 'function') {
     throw unavailable('Configure the private X post cache before enabling hosted post lookups.');
   }
@@ -20,10 +20,11 @@ export async function fetchCachedXPosts({topicId, title, fetchPosts, request, to
   }
   let claim;
   try {
-    for (let i=0; i<4; i++) {
-      if (i) await delay(250);
+    const deadline = Date.now()+pendingTimeoutMs;
+    for (let interval=250; ; interval=Math.min(interval*2,1500)) {
       claim = await rpc('claim_trends_radar_x_posts');
-      if (claim?.state !== 'pending') break;
+      if (claim?.state !== 'pending' || Date.now() >= deadline) break;
+      await delay(Math.min(interval,Math.max(0,deadline-Date.now())));
     }
   } catch { throw unavailable('The private X post cache could not be reached or authorized.'); }
 

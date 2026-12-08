@@ -18,7 +18,7 @@ Google regions fill their province, territory, state, or district. Circles mark 
 
 Open **Ask Trends Radar** and type a question, or click **Why?** beside a topic in Live. Try “What's trending in Canada?” or “Where did this topic appear first?” You can ask follow-ups and open the numbered sources to inspect a headline or see a feed on the map.
 
-After a live explanation, you can ask what a campaign wants or who was involved. Ask uses the publisher passages from that conversation and searches again if they do not answer your question. A verified explanation for the same ongoing trend in the same feed can be reused for 30 minutes without another paid search.
+On a live X trend, **Why?** uses the same posts you can open by clicking the trend title. The answer links to individual posts and describes what people in that sample discussed. When the posts point to different stories or leave the event unclear, you can inspect the examples yourself. On a Google trend, follow-ups can use publisher passages and a verified web explanation can be reused for 30 minutes for the same ongoing trend in the same feed.
 
 For the offline walkthrough, open the moon-mission replay in **Overlay**. Pause at **8:45 a.m. ET** and ask “Where has it shown up?” Florida Google appears. At **9:05 a.m. ET**, ask again. Miami X appears too. All answers in the offline walkthrough use the fictional sample.
 
@@ -96,7 +96,7 @@ Restart the server after changing these settings. **Feed status** reports collec
 
 The server saves successful and failed polls in daily journals under **.radar-data/**. Leave it running to build local history. Live shows the latest successful list, its collection time, and any later collection failure. A successful empty list is recorded separately from a failed poll. The browser refreshes collected data from the local server every 30 seconds.
 
-Opening Live, selecting a place, and replaying a story use saved snapshots. Clicking an X topic or **View X posts** requests up to ten recent matching posts tagged in Canada or the U.S. Repeated clicks reuse the result, including an empty result, until the server restarts. These are current examples for the topic, and can be newer than the replay time.
+Opening Live, selecting a place, and replaying a story use saved snapshots. In Live, clicking an X trend title or its **Why?** button can request up to ten matching posts tagged in Canada or the U.S. Both actions reuse the saved result for that occurrence, including an empty result. Replay shows only examples already saved by the selected time.
 
 ### Alternative Node hosting
 

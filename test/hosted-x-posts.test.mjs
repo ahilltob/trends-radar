@@ -26,16 +26,19 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
     t.after(() => { if (original === undefined) delete process.env[key]; else process.env[key] = original; });
   }
 
-  let dbDown = false, saved;
+  let dbDown = false, saved, episodeKey;
   const paths = [];
   const rawTitle = '#NorthernLights';
   const id = topicId('northern lights');
+  const captured = new Date(Date.now()-600_000).toISOString();
+  const authored = new Date(Date.parse(captured)-60_000).toISOString();
   t.mock.method(globalThis, 'fetch', async (url, options) => {
     paths.push(url.pathname);
     if (url.hostname === 'api.x.com') {
       assert.equal(url.pathname, '/2/tweets/search/recent');
       assert.ok(url.searchParams.get('query').startsWith(rawTitle + ' '));
-      return Response.json({ data: [{ id: '123', text: 'Fixture post' }] });
+      assert.equal(url.searchParams.get('end_time'),captured);
+      return Response.json({ data: [{ id: '123', text: 'Fixture post', created_at:authored }] });
     }
     assert.equal(url.hostname, 'radar.example');
     assert.equal(options.headers.apikey, env.SUPABASE_PUBLISHABLE_KEY);
@@ -46,7 +49,16 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
     }
     assert.equal(options.headers['x-radar-x-cache-token'], env.RADAR_X_CACHE_TOKEN);
     const args = JSON.parse(options.body);
-    assert.equal(args.p_topic, id);
+    if (url.pathname.endsWith('/resolve_trends_radar_x_post_episode')) {
+      assert.deepEqual(args.p_titles,[rawTitle,'Northern lights']);
+      return Response.json({title:rawTitle,locationId:'x-ca',runStartedAt:captured,observedAt:captured,current:true});
+    }
+    if (url.pathname.endsWith('/read_trends_radar_saved_x_posts')) {
+      [episodeKey] = args.p_keys;
+      assert.equal(args.p_keys[1],id);
+      return Response.json(saved ? {[episodeKey]:saved} : {});
+    }
+    assert.equal(args.p_topic,episodeKey);
     if (url.pathname.endsWith('/claim_trends_radar_x_posts')) return Response.json(saved || { state: 'owner' });
     assert.equal(url.pathname, '/rest/v1/rpc/finish_trends_radar_x_posts');
     saved = { state: 'ready', posts: args.p_posts, fetchedAt: new Date().toISOString() };
@@ -54,6 +66,8 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
   });
 
   assert.equal((await click(id)).status, 503);
+  assert.ok(!paths.some(path => path.includes('claim') || path.includes('/tweets/')));
+  paths.length = 0;
   process.env.X_PAID_COLLECTION_ENABLED = 'true';
   assert.equal((await click(id, 'HEAD')).status, 405);
   assert.equal((await click(id, 'GET', { 'sec-fetch-site': 'cross-site' })).status, 403);
@@ -74,6 +88,8 @@ test('hosted post clicks check only saved X titles and reuse the paid cache', as
   assert.equal(first.body.cached, false);
   assert.equal(first.body.posts[0].text, 'Fixture post');
   assert.deepEqual(second.body, { ...first.body, cached: true });
+  process.env.X_PAID_COLLECTION_ENABLED = 'false';
+  assert.deepEqual((await click(id)).body,second.body);
   assert.equal(paths.filter(path => path === '/2/tweets/search/recent').length, 1);
   assert.ok(!paths.some(path => path.includes('read_trends_radar_page')));
 });
