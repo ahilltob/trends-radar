@@ -23,25 +23,60 @@ function calendarDays(text) {
   return dates;
 }
 
-export function supportsReportedDates(claim, articles) {
+// UTC storage can shift the publisher's calendar day. Resolve "today" only
+// against a known date in the passage's own time zone or a date-only byline.
+const zones = { et:'America/New_York',ct:'America/Chicago',mt:'America/Denver',pt:'America/Los_Angeles',
+  est:'Etc/GMT+5',edt:'Etc/GMT+4',cst:'Etc/GMT+6',cdt:'Etc/GMT+5',mst:'Etc/GMT+7',mdt:'Etc/GMT+6',
+  pst:'Etc/GMT+8',pdt:'Etc/GMT+7',utc:'UTC',gmt:'UTC' };
+function relativeDates(quote,page) {
+  const offsets = new Set();
+  if (/\b(?:today|tonight|hoy|bugun|aujourd['’]hui)\b/iu.test(normalize(quote))) offsets.add(0);
+  if (/\b(?:yesterday|hier|ayer|dun)\b/iu.test(normalize(quote))) offsets.add(-1);
+  if (/\b(?:tomorrow|demain|manana|yarin)\b/iu.test(normalize(quote))) offsets.add(1);
+  if (!offsets.size) return [];
+  const stamp=page.publishedAt;
+  let day;
+  if (/^\d{4}-\d\d-\d\d(?:$|T[^ ]+[+-]\d\d:?\d\d$)/u.test(stamp)) day=stamp.slice(0,10);
+  else if (Number.isFinite(Date.parse(stamp))) {
+    const clocks=[...quote.matchAll(/\b(?:\d{1,2}(?::\d\d)?\s*(?:[ap]\.?m\.?)?|\d{1,2}:\d\d)\s*(EST|EDT|CST|CDT|MST|MDT|PST|PDT|[ECMP]T|UTC|GMT)\b/giu)];
+    const zoneIds=new Set(clocks.map(match=>zones[match[1].toLowerCase()]));
+    if (zoneIds.size===1) day=new Intl.DateTimeFormat('en-CA',{timeZone:[...zoneIds][0],year:'numeric',month:'2-digit',day:'2-digit'}).format(Date.parse(stamp));
+  }
+  if (!day || (page.updatedAt && page.updatedAt.slice(0,10)!==stamp.slice(0,10))) return [];
+  return [...offsets].flatMap(offset=>calendarDays(new Date(Date.parse(day)+offset*86_400_000).toISOString().slice(0,10)));
+}
+
+const generic = new Set(('about after also amid before being because between could during event events from have into its likely might more news over reported said says that their them then there these they this those today tomorrow trend trending update was were what when will with would year yesterday').split(' '));
+function eventWords(text) {
+  return new Set((normalize(text).match(/\p{L}{3,}/gu)||[]).filter(word=>!months.has(word) && !generic.has(word) && !['the','and','for','are','has','had','may'].includes(word))
+    .map(word=>word.replace(/(?:ing|ed|s)$/u,'')));
+}
+
+export function supportsReportedDates(claim, articles, scope={}) {
   const claimed = calendarDays(claim.statement);
   if (!claimed.length) return true;
-  // Keep each publisher's dates together. Another story in the answer can be
-  // published on a different day from the one that made the announcement.
+  // One publisher can establish the event dates and a second source its
+  // progress. Keep each event's dates together instead of merging calendars.
   const quotes = new Map();
   for (const ref of claim.support) {
     const page = articles[ref.sourceId - 1];
-    if (page) quotes.set(page,[...(quotes.get(page) || []),ref.quote]);
+    if (page && !(Date.parse(page.publishedAt)>Date.parse(scope.observedAt))) quotes.set(page,[...(quotes.get(page) || []),ref.quote]);
   }
   if (!quotes.size) return false;
+  const anchors = [];
   for (const [page,passages] of quotes) {
-    const quoted = passages.join(' ');
-    const available = calendarDays(quoted);
-    if (/^\d{4}-\d\d-\d\d$/u.test(page.publishedAt) && /\b(?:today|hoy|bugün|aujourd['’]hui)\b/iu.test(quoted)) {
-      available.push(...calendarDays(page.publishedAt));
-    }
-    if (!claimed.every(date=>available.some(other=>other.month===date.month && other.day===date.day &&
-      (!date.year || !other.year || date.year===other.year)))) return false;
+    const available = passages.flatMap(p=>[...calendarDays(p),...relativeDates(p,page)]);
+    if (claimed.every(date=>available.some(other=>other.month===date.month && other.day===date.day &&
+      (!date.year || date.year===other.year)))) anchors.push(passages.join(' '));
   }
-  return true;
+  if (!anchors.length) return false;
+  if (anchors.length===quotes.size) return true;
+  // Multiple articles about the same person can describe different events.
+  // A source supplying dates for the others must also identify the event in
+  // the proposed sentence. A publisher's dateline alone is insufficient.
+  const details=eventWords(claim.statement), subject=eventWords(scope.topic || '');
+  return anchors.some(passage=>{
+    const shared=[...eventWords(passage)].filter(word=>details.has(word) && !subject.has(word));
+    return shared.length>=2;
+  });
 }

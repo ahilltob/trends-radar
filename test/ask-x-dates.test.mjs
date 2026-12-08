@@ -22,3 +22,27 @@ test('an article resolves its own relative day and explicit dates across English
   assert.equal(check('The scheduled visit was on December 11, 2025.',refs),false);
   assert.equal(check('The government announced a visit.',refs),true);
 });
+
+test('the verified event date can come from the schedule while a second source establishes what is happening',()=>{
+  const scope={topic:'Cowboys',observedAt:'2026-12-08T02:25:00Z'};
+  const date='The Seattle Seahawks face the Dallas Cowboys at Lumen Field on December 7, 2026.';
+  const state='The Seahawks lead the Cowboys 21-10 in the second quarter.';
+  const refs=[{sourceId:1,quote:date},{sourceId:2,quote:state}];
+  const sources=[{publishedAt:'2026-12-07T15:00:00Z'},{publishedAt:'2026-12-08T02:15:00Z'}];
+  const statement='On December 7, the Dallas Cowboys were playing the Seattle Seahawks at Lumen Field.';
+  assert.equal(supportsReportedDates({statement,support:refs},sources,scope),true);
+  assert.equal(supportsReportedDates({statement:statement.replace('December 7','December 6'),support:refs},sources,scope),false);
+  assert.equal(supportsReportedDates({statement,support:refs},[{publishedAt:'2026-12-08T05:00:00Z'},sources[1]],scope),false);
+});
+
+test('a source clock can resolve a quoted relative day without assuming the map or UTC date',()=>{
+  const scope={topic:'Harbour Council',observedAt:'2026-12-08T02:25:00Z'};
+  const page={publishedAt:'2026-12-08T01:30:00Z'};
+  const statement='Harbour Council opened the hearing on December 7.';
+  const checkQuote=quote=>supportsReportedDates({statement,support:[{sourceId:1,quote}]},[page],scope);
+  assert.equal(checkQuote('Harbour Council opened the hearing today at 8:00 p.m. ET.'),true);
+  assert.equal(checkQuote('Harbour Council opened the hearing today.'),false);
+  assert.equal(checkQuote('Harbour Council opened the hearing.'),false);
+  assert.equal(supportsReportedDates({statement:'The hearing opened on December 7, 2024.',support:[
+    {sourceId:1,quote:'Harbour Council opened the hearing on December 7.'}]},[page],scope),false);
+});

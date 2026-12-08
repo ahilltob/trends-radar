@@ -196,7 +196,12 @@ function readLiveUpdates(schema,url,topic,cutoff) {
     const updatedAt = entry?.dateModified == null ? publishedAt : entryTime(entry.dateModified);
     if (!publishedAt || !updatedAt || updatedAt<publishedAt || gated(entry)) continue;
     const body = [entry.articleBody,entry.text,entry.description].find(text=>typeof text==='string' && text.trim());
-    const prose = plainFeedText(body || '');
+    // A liveblog can consist partly of embedded posts. Keep the publisher's
+    // surrounding paragraphs. Some CMSes flatten an embed and its attribution
+    // into a single string, with no reliable boundary between them.
+    const editorial = (body || '').replace(/<blockquote\b[^>]*\b(?:twitter-tweet|instagram-media|tiktok-embed)\b[^>]*>[\s\S]*?(?:<\/blockquote\s*>|$)/giu,'');
+    const prose = editorial.split(/<\/p\s*>|\n\s*\n/iu).map(plainFeedText).filter(paragraph=>
+      paragraph && !/\bpic\.twitter\.com\/\S+|[—–]\s*[^—–]{0,100}\(@[\w]{1,15}\)/iu.test(paragraph)).join(' ');
     if (prose.length<22 || restricted.test(prose) || paywall.test(prose)) continue;
     const headline = typeof entry.headline==='string' ? plainFeedText(entry.headline) : '';
     if (restricted.test(headline) || paywall.test(headline)) continue;
@@ -208,10 +213,15 @@ function readLiveUpdates(schema,url,topic,cutoff) {
   // Favor the most recent relevant dispatch when a rolling page covers
   // multiple events. Keep its timestamp paired with its own words.
   const term = topic.replace(/^[#@]/u,'').toLowerCase().trim();
-  const selected = term && updates.find(update=>(update.headline+' '+update.prose).toLowerCase().includes(term)) || latest;
+  const namesTopic = update=>term && (update.headline+' '+update.prose).toLowerCase().includes(term);
+  const selected = updates.find(namesTopic) || latest;
   const title = selected.headline || 'Live update from '+new URL(url).hostname.replace(/^www\./u,'');
   const entries = [selected];
-  if (selected!==latest && Date.parse(latest.publishedAt)-Date.parse(selected.publishedAt)<=8*60*60*1000) entries.push(latest);
+  // The latest dispatch often assumes the reader saw the previous update.
+  // Preserve that event context without quoting the current rolling headline.
+  const companion = selected!==latest ? latest :
+    updates.find(update=>update!==selected && update.prose!==selected.prose && namesTopic(update));
+  if (companion && Math.abs(Date.parse(companion.publishedAt)-Date.parse(selected.publishedAt))<=8*60*60*1000) entries.push(companion);
   const perEntry = Math.floor((1600-(entries.length-1)*2)/entries.length);
   const excerpt = entries.map(entry=>{
     const stamp = 'Update published '+entry.publishedAt+'\n';

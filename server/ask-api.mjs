@@ -6,11 +6,48 @@ import { createAskUsage } from './ask-usage.mjs';
 import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
 import { searchNewsLeads } from './ask-news-leads.mjs';
+import { publicPageUrl } from './ask-public-page.mjs';
 import { answerWithPostExcerpts, answerWithSavedXNews, answerWithXResearchFallback, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
 
 const maxBytes = 24 * 1024;
 const bad = (message, status = 400) => Object.assign(new Error(message), {status});
 let modelCheck;
+
+function diagnosticText(value,limit) {
+  if (typeof value !== 'string' || !value.trim() || /[\r\n]|https?:\/\/|\bBearer\s|\bsk-[\w-]+|[\w.+%-]+@[\w.-]+\.[a-z]{2,}|[A-Za-z0-9_]{48,}/iu.test(value)) return undefined;
+  return value.trim().slice(0,limit);
+}
+
+function diagnosticLinks(items) {
+  if (!Array.isArray(items)) return undefined;
+  const links = [];
+  for (const item of items.slice(0,12)) {
+    const href = publicPageUrl(item?.url);
+    if (!href) continue;
+    const url = new URL(href);
+    if (/(?:^|\.)(?:x|twitter)\.com$/iu.test(url.hostname) && !/^\/i\/trending\/\d+$/u.test(url.pathname)) continue;
+    url.search = '';
+    if (!diagnosticText(url.pathname,400)) url.pathname='/';
+    links.push({url:url.href.slice(0,600),title:diagnosticText(item.title,180)});
+  }
+  return links;
+}
+
+// Inspect only the public search and citation decisions for this request.
+// Do not pass through provider messages, excerpts, queries, post text or receipts.
+function recordXTrace(records, event) {
+  const code = value=>typeof value==='string' && /^[a-z][a-z0-9 _-]{0,47}$/iu.test(value) ? value : undefined;
+  const stage = code(event?.stage);
+  if (!stage || records.length>=16) return;
+  const claims = Array.isArray(event.claims) ? event.claims.slice(0,3).map(claim=>({
+    kind:['likely_trigger','reported_context'].includes(claim?.kind) ? claim.kind : undefined,
+    statement:diagnosticText(claim?.statement,360),reason:code(claim?.reason),
+    support:Array.isArray(claim?.support) ? claim.support.slice(0,3)
+      .filter(ref=>Number.isSafeInteger(ref?.sourceId) && ref.sourceId>0 && Number.isSafeInteger(ref.passageId) && ref.passageId>0)
+      .map(({sourceId,passageId})=>({sourceId,passageId})) : undefined
+  })) : undefined;
+  records.push({stage,candidates:diagnosticLinks(event.candidates),opened:diagnosticLinks(event.opened),claims});
+}
 
 // Model discovery uses no generation and reserves none of the Ask allowance.
 // Report only public model names relevant to Ask, never the account's catalog.
@@ -94,9 +131,10 @@ export async function sendAsk(request, response, {
   store, env, readNews, readXPosts, searchXNews, googleLocations,
   reserve = reserveAskBudget, settle = settleAskBudget, run = runAskAgent
 }) {
+  let researchTrace;
   const reply = (status, value) => {
     response.writeHead(status, {'Content-Type':'application/json; charset=utf-8', 'Cache-Control':'no-store', 'X-Content-Type-Options':'nosniff'});
-    response.end(JSON.stringify(value));
+    response.end(JSON.stringify(researchTrace && status===200 ? {...value,researchTrace} : value));
   };
   if (request.method === 'GET' && new URL(request.url || '/api/ask','http://localhost').searchParams.get('check') === 'model') {
     return reply(200, await checkModel(env));
@@ -154,6 +192,7 @@ export async function sendAsk(request, response, {
     }[budget.reason];
     if (budget.reserved) {
       const usage = createAskUsage();
+      if (researchXWhy && /(?:^|,)\s*include-research-trace\s*(?:,|$)/iu.test(request.headers?.prefer || '')) researchTrace = [];
       let answer;
       try {
         let regionalRead;
@@ -168,7 +207,8 @@ export async function sendAsk(request, response, {
           return regionalRead;
         };
         answer = await run({...input, lookup, apiKey:env.OPENAI_API_KEY, usage, episode, postSample, researchXWhy,
-          ...(researchXWhy && {searchXNews,searchNewsLeads,loadRegionalPosts})});
+          ...(researchXWhy && {searchXNews,searchNewsLeads,loadRegionalPosts}),
+          ...(researchTrace && {traceXResearch:record=>recordXTrace(researchTrace,record)})});
       } catch (error) {
         const message = error instanceof AskServiceError ? error.message :
           error?.name === 'TimeoutError' ? 'The AI service took too long to answer.' : 'The AI service could not complete this question.';

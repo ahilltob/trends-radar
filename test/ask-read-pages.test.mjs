@@ -166,6 +166,21 @@ test('a live entry requires a dated accessible body, including when a later revi
   }
 });
 
+test('a liveblog pairs a short update with the preceding report and omits standalone social embeds',async()=>{
+  const entry = (time,headline,articleBody)=>({datePublished:'2026-12-06T'+time+'Z',headline,articleBody});
+  const updates = [
+    entry('19:25:00','Transit union vote: reactions','Exciting scenes! pic.twitter.com/ABC &mdash; Campaign (@campaign) December 6, 2026'),
+    entry('19:24:00','More reactions to the transit union vote','<blockquote class="twitter-tweet"><p>An unverified account says the strike is over.</p></blockquote>'),
+    entry('19:14:00','Transit union vote count','Officials have counted 24 ballots so far.'),
+    entry('19:10:00','Open session','<p>The transit union is voting on a new contract at the Civic Hall.</p><blockquote class="twitter-tweet"><p>Commentary by a delegate.</p></blockquote>')];
+  const html='<script type="application/ld+json">'+JSON.stringify({'@type':'LiveBlogPosting',liveBlogUpdate:updates})+'</script>';
+  const [result]=await readAskPages([{url}],{topic:'transit union',observedAt:'2026-12-06T19:30:00Z',fetchImpl:async()=>page(html)});
+  assert.equal(result.publishedAt,'2026-12-06T19:14:00.000Z');
+  assert.match(result.excerpt,/counted 24 ballots/);
+  assert.match(result.excerpt,/voting on a new contract/);
+  assert.doesNotMatch(result.excerpt,/unverified|scenes|strike is over|Commentary|reactions|pic\.twitter/iu);
+});
+
 test('skips duplicate search URLs and tries later leads after a blocked article and mirrored text', async () => {
   const leads = [
     url, url + '?utm_source=x', 'https://news.community.ca/announcement',

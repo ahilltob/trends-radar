@@ -68,6 +68,35 @@ test('explicit X post requests summarize only substantive saved posts with exact
   assert.deepEqual(body.sources.map(s=>s.url),['https://x.com/i/web/status/13','https://x.com/i/web/status/14']);
 });
 
+test('an optional public X Why trace limits the response to this request and allowlisted diagnostic fields',async()=>{
+  const headers={prefer:'return=representation, include-research-trace'};
+  const record={stage:'source_check',query:'hidden query',providerResponse:'private provider output',
+    candidates:[
+      {url:'https://news.example.org/dispatch?token=secret#context',title:'Public bulletin',excerpt:'private excerpt'},
+      {url:'https://user:password@news.example.org/',title:'Secret'},
+      {url:'https://x.com/i/web/status/123',title:'Raw post text'}],
+    opened:[{url:'https://news.example.org/dispatch',title:'Public bulletin',headers:{authorization:'secret'}}],
+    claims:[{kind:'reported_context',statement:'Council members began voting.',reason:'accepted',
+      reasoning:'private reasoning',quote:'private source quote',support:[{sourceId:1,passageId:2,quote:'unverified text'}]}]};
+  const finish={mode:'ai',researchStatus:'context',sources:[],answer:'Council members began voting.'};
+  const run=async input=>{
+    input.traceXResearch?.(record);
+    return finish;
+  };
+  const scoped={question:why,readXPosts:async()=>verified([]),run};
+  const trace=(await ask({...scoped,headers})).body.researchTrace;
+  assert.deepEqual(trace,[{stage:'source_check',
+    candidates:[{url:'https://news.example.org/dispatch',title:'Public bulletin'}],
+    opened:[{url:'https://news.example.org/dispatch',title:'Public bulletin'}],
+    claims:[{kind:'reported_context',statement:'Council members began voting.',reason:'accepted',support:[{sourceId:1,passageId:2}]}]}]);
+  assert.equal((await ask(scoped)).body.researchTrace,undefined);
+  for (const other of [{question:'What do the posts say?',readXPosts:async()=>verified(mixed)},{map:replay},{savedOnly:true}]) {
+    assert.equal((await ask({...scoped,headers,...other,run:async input=>{
+      assert.equal(input.traceXResearch,undefined);return finish;
+    }})).body.researchTrace,undefined);
+  }
+});
+
 test('a specific incident is reported as discussion when two independent posts explicitly mention it',async()=>{
   const {body}=await ask({posts:incident,summary:({posts})=>[{kind:'answer',statement:'reports of a subway death',
     support:posts.map(post=>({sourceId:post.sourceId,quote:'reports of a subway death'}))}]});
