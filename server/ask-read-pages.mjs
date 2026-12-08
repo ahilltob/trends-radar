@@ -23,7 +23,13 @@ function attributes(tag) {
   return result;
 }
 
-function articleSchema(html) {
+const liveBlog = node => [node?.['@type']].flat().some(type=>typeof type==='string' && /(?:^|\/)LiveBlogPosting$/iu.test(type));
+const gated = node => String(node?.isAccessibleForFree).toLowerCase()==='false' ||
+  [node?.hasPart].flat().some(part=>String(part?.isAccessibleForFree).toLowerCase()==='false');
+
+function articleSchema(html, dated) {
+  let first, live;
+  const byId = new Map();
   for (const [, tag, json] of html.matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script\s*>/gi)) {
     if (attributes(tag).type?.toLowerCase() !== 'application/ld+json') continue;
     let root;
@@ -31,12 +37,19 @@ function articleSchema(html) {
     const entries = Array.isArray(root) ? root : [root];
     for (const entry of entries) {
       const nodes = [entry, ...(Array.isArray(entry?.['@graph']) ? entry['@graph'] : [])];
-      const article = nodes.find(node => [node?.['@type']].flat().some(type =>
-        typeof type === 'string' && /(?:Article|BlogPosting|LiveBlogPosting|ReportageNewsArticle)$/i.test(type)));
-      if (article) return article;
+      for (const node of nodes) {
+        if (dated && node?.['@id'] && Object.keys(node).length>1) byId.set(node['@id'],node);
+        if (![node?.['@type']].flat().some(type=>typeof type==='string' && /(?:Article|BlogPosting)$/iu.test(type))) continue;
+        if (!dated || gated(node)) return node;
+        first ??= node;
+        if (liveBlog(node)) live ??= node;
+      }
     }
   }
-  return {};
+  if (!live) return first || {};
+  const updates = [live.liveBlogUpdate].flat().map(entry=>entry?.['@id'] && byId.has(entry['@id'])
+    ? {...byId.get(entry['@id']),...entry} : entry);
+  return {...live,liveBlogUpdate:updates};
 }
 
 function publicationTime(value) {
@@ -170,10 +183,50 @@ function articleExcerpt(body, topic, limit) {
   return lead+' … '+passage(start,remaining);
 }
 
-function extractPage(html, url, topic) {
+function readLiveUpdates(schema,url,topic,cutoff) {
+  const entryTime = value => {
+    const iso = publicationTime(value);
+    return iso?.includes('T') && Date.parse(iso)<=cutoff ? iso : null;
+  };
+  // Every passage belongs to a timestamped entry. The rolling page's current
+  // headline, description and body can describe an outcome written much later.
+  const updates = [];
+  for (const entry of schema.liveBlogUpdate) {
+    const publishedAt = entryTime(entry?.datePublished);
+    const updatedAt = entry?.dateModified == null ? publishedAt : entryTime(entry.dateModified);
+    if (!publishedAt || !updatedAt || updatedAt<publishedAt || gated(entry)) continue;
+    const body = [entry.articleBody,entry.text,entry.description].find(text=>typeof text==='string' && text.trim());
+    const prose = plainFeedText(body || '');
+    if (prose.length<22 || restricted.test(prose) || paywall.test(prose)) continue;
+    const headline = typeof entry.headline==='string' ? plainFeedText(entry.headline) : '';
+    if (restricted.test(headline) || paywall.test(headline)) continue;
+    updates.push({publishedAt,updatedAt,headline,prose});
+  }
+  if (!updates.length) return null;
+  updates.sort((a,b)=>b.publishedAt.localeCompare(a.publishedAt));
+  const latest = updates[0];
+  // Favor the most recent relevant dispatch when a rolling page covers
+  // multiple events. Keep its timestamp paired with its own words.
+  const term = topic.replace(/^[#@]/u,'').toLowerCase().trim();
+  const selected = term && updates.find(update=>(update.headline+' '+update.prose).toLowerCase().includes(term)) || latest;
+  const title = selected.headline || 'Live update from '+new URL(url).hostname.replace(/^www\./u,'');
+  const entries = [selected];
+  if (selected!==latest && Date.parse(latest.publishedAt)-Date.parse(selected.publishedAt)<=8*60*60*1000) entries.push(latest);
+  const perEntry = Math.floor((1600-(entries.length-1)*2)/entries.length);
+  const excerpt = entries.map(entry=>{
+    const stamp = 'Update published '+entry.publishedAt+'\n';
+    const headline = entry.headline && !entry.prose.startsWith(entry.headline) ? entry.headline.slice(0,200)+'\n' : '';
+    return stamp+headline+articleExcerpt(entry.prose,topic,perEntry-stamp.length-headline.length);
+  }).join('\n\n');
+  return {url,title:title.slice(0,280),publishedAt:selected.publishedAt,
+    updatedAt:entries.map(entry=>entry.updatedAt).sort().at(-1),excerpt};
+}
+
+function extractPage(html, url, topic, observedAt) {
   const markup = html.replace(/<!--[\s\S]*?(?:-->|$)/g, ' ');
-  const schema = articleSchema(markup);
-  if (String(schema.isAccessibleForFree) === 'false') return null;
+  const cutoff = Date.parse(observedAt);
+  const schema = articleSchema(markup,Number.isFinite(cutoff));
+  if (gated(schema)) return null;
   const visible = markup.replace(/<(script|style|noscript|template|nav|footer|aside|form|svg)\b[^>]*>[\s\S]*?(?:<\/\1\s*>|$)/gi, ' ');
   const meta = Object.create(null);
   for (const [tag] of visible.matchAll(/<meta\b[^>]*>/gi)) {
@@ -186,7 +239,15 @@ function extractPage(html, url, topic) {
   const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(visible);
   const headingText = plainFeedText(heading?.[1] || '');
   const title = plainFeedText((typeof schema.headline === 'string' && schema.headline) || meta['og:title'] || headingText || headTitle).slice(0, 280);
-  if (!title || restricted.test(title) || restricted.test(headTitle)) return null;
+  if (restricted.test(title) || restricted.test(headTitle)) return null;
+  if (Number.isFinite(cutoff) && liveBlog(schema)) {
+    // Some publishers republish the container on every dispatch. Its explicit
+    // coverage start identifies when the rolling publication actually began.
+    const began = publicationTime(schema.coverageStartTime) || publicationTime(schema.datePublished);
+    if ((began && Date.parse(began)>cutoff) || paywall.test(plainFeedText(visible))) return null;
+    return readLiveUpdates(schema,url,topic,cutoff);
+  }
+  if (!title) return null;
 
   const article = /<article\b[^>]*>([\s\S]*?)(?:<\/article\s*>|$)/i.exec(visible)?.[1];
   const main = /<main\b[^>]*>([\s\S]*?)(?:<\/main\s*>|$)/i.exec(visible)?.[1];
@@ -321,7 +382,7 @@ export async function readPublisherContext(articles, {topic = '', signal, fetchI
 
 // Leads come from the search provider. Open up to two in parallel, then try the
 // next leads if the first pair was unreadable, redirected to the same story, or syndicated.
-export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage, topic = '', acceptPage } = {}) {
+export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage, topic = '', observedAt, acceptPage } = {}) {
   const deadline = AbortSignal.timeout(6500);
   const stop = signal ? AbortSignal.any([deadline, signal]) : deadline;
   const candidates = new Map();
@@ -338,7 +399,7 @@ export async function readAskPages(leads, { signal, fetchImpl = fetchPublicPage,
   for (let i = 0; i < urls.length && !stop.aborted; i += 2) {
     const batch = await Promise.all(urls.slice(i, i + 2).map(url => {
       const attempt = AbortSignal.any([stop, AbortSignal.timeout(2900)]);
-      return readPage(url, fetchImpl, attempt, topic).catch(() => null);
+      return readPage(url, fetchImpl, attempt, topic,(html,finalUrl)=>extractPage(html,finalUrl,topic,observedAt)).catch(() => null);
     }));
     for (const result of batch) {
       if (!result || (acceptPage && !acceptPage(result))) continue;

@@ -126,6 +126,46 @@ test('later revisions do not use up the two eligible article slots in a dated se
   assert.deepEqual(pages.map(result=>result.url),links.slice(2).map(link=>link.url));
 });
 
+test('reads dated individual live dispatches while excluding a rolling page’s eventual outcome',async()=>{
+  const cutoff = '2026-12-06T19:30:00Z';
+  const entry = (id,datePublished,headline,articleBody,extra={})=>({
+    '@type':'BlogPosting','@id':'#'+id,datePublished,headline,articleBody,...extra});
+  const live = {'@type':'LiveBlogPosting',headline:'The transport strike has ended',coverageStartTime:'2026-12-06T10:00:00Z',datePublished:'2026-12-07T21:00:00Z',
+    dateModified:'2026-12-07T21:00:00Z',description:'Trains are back to their normal schedules.',
+    liveBlogUpdate:[{'@id':'#vote'},entry('latest','2026-12-06T19:24:00Z','Negotiations continue',
+      'Union delegates are still considering the offer.'),entry('post','2026-12-06T19:50:00Z','Settlement reached',
+      'All parties have reached a settlement.'),entry('edited','2026-12-06T19:25:00Z','Strike suspended',
+      'A late correction adds the union’s decision.',{dateModified:'2026-12-07T20:30:00Z'}),
+    entry('ambiguous','2026-12-06','Trains restart','All trains have restarted with no verified hour.')]};
+  const vote = entry('vote','2026-12-06T14:10:00-05:00','Transit union meeting begins',
+    'Transit union delegates have begun voting on whether to accept a new contract.');
+  const html = '<title>Trains restart after agreement</title><meta property="og:description" content="The strike is over.">'+
+    '<script type="application/ld+json">'+JSON.stringify({'@graph':[{...live,'@type':'NewsArticle'},vote,live]})+'</script>'+
+    '<article><p>A settlement has restored rail services after midnight.</p></article>';
+  const [result] = await readAskPages([{url}],{observedAt:cutoff,topic:'transit union',fetchImpl:async()=>page(html)});
+  assert.equal(result.title,'Transit union meeting begins');
+  assert.equal(result.publishedAt,'2026-12-06T19:10:00.000Z');
+  assert.equal(result.updatedAt,'2026-12-06T19:24:00.000Z');
+  assert.match(result.excerpt,/begun voting/);
+  assert.match(result.excerpt,/still considering/);
+  assert.ok(result.excerpt.length<=1600);
+  assert.doesNotMatch(JSON.stringify(result),/settlement|ended|restart|suspended|correction|normal schedules|midnight/iu);
+  assert.deepEqual(await readAskPages([{url}],{observedAt:'2026-12-06T19:00:00Z',topic:'transit union',fetchImpl:async()=>page(html)}),[]);
+});
+
+test('a live entry requires a dated accessible body, including when a later revision or the page is gated',async()=>{
+  const cutoff = '2026-12-06T19:30:00Z';
+  const valid = {datePublished:'2026-12-06T19:00:00Z',headline:'City hall hearing opens',articleBody:body};
+  const render = (update,extra,visible='')=>'<script type="application/ld+json">'+
+    JSON.stringify({'@type':'LiveBlogPosting',headline:'Final result',liveBlogUpdate:update,...extra})+'</script>'+visible;
+  for (const markup of [render({...valid,articleBody:''}),render({...valid,isAccessibleForFree:false}),
+    render({...valid,dateModified:'2026-12-06'}),render({...valid,dateModified:'2026-12-06T20:00:00Z'}),
+    render({...valid,datePublished:'2026-12-06T18:00:00'}),render(valid,{hasPart:{isAccessibleForFree:false}}),
+    render(valid,{},'<div>Subscribe to continue reading.</div>')]) {
+    assert.deepEqual(await readAskPages([{url}],{observedAt:cutoff,fetchImpl:async()=>page(markup)}),[]);
+  }
+});
+
 test('skips duplicate search URLs and tries later leads after a blocked article and mirrored text', async () => {
   const leads = [
     url, url + '?utm_source=x', 'https://news.community.ca/announcement',

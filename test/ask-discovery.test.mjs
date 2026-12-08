@@ -45,6 +45,45 @@ test('fresh update fragments prompt another X search while a brief complete anno
   assert.equal(planTrendDiscovery(scope,[{...entry,excerpt:'Civic Hall reopens today.'}],observed).needsUpdate,false);
 });
 
+test('a recent guide can establish a schedule, but discovery checks for a dispatch once the start is near',()=>{
+  // Both events have an explicit source time zone. The map audience could be anywhere.
+  const guide = (title,excerpt)=>({title,excerpt,url:'https://example.org/news/today',publishedAt:'2026-12-07T12:00:00Z'});
+  const cases = [
+    ['Cowboys',guide('Cowboys at Seattle: how to watch','The Dallas Cowboys will play Seattle at 8 p.m. ET on December 7.')],
+    ['Civic Hall',guide('Civic Hall budget hearing','Civic Hall is scheduled to host a budget hearing at 8 p.m. ET on December 7.')]
+  ];
+  for (const [topic,page] of cases) {
+    const scope={topic,platform:'X',timeZone:'America/Los_Angeles'};
+    assert.equal(planTrendDiscovery(scope,[page],'2026-12-07T19:00:00Z').needsUpdate,false);
+    assert.equal(planTrendDiscovery(scope,[page],'2026-12-08T00:50:00Z').previewOnly,true);
+    assert.equal(planTrendDiscovery(scope,[page],'2026-12-08T02:00:00Z').needsUpdate,true);
+    const nextWeek={...page,excerpt:page.excerpt.replace('December 7','December 14')};
+    assert.equal(planTrendDiscovery(scope,[nextWeek],'2026-12-08T02:00:00Z').needsUpdate,false);
+  }
+});
+
+test('a dispatch, or an announcement which itself is timely news, can finish an X search',()=>{
+  const scope={topic:'Harbour Transit',platform:'X'};
+  const guide={title:'Harbour Transit vote preview',url:'https://example.org/vote-guide',publishedAt:'2026-12-07T12:00:00Z',
+    excerpt:'Harbour Transit workers are expected to vote on the contract tonight.'};
+  const live={...guide,title:'Labour bulletin',excerpt:'Harbour Transit workers have begun voting on their contract. Counting is scheduled for midnight.'};
+  const decision={...guide,title:'Harbour Transit announces new night routes',
+    excerpt:'Harbour Transit announced its new route on December 7. The service will begin in January.'};
+  const snapshot='2026-12-08T02:00:00Z';
+  assert.equal(planTrendDiscovery(scope,[guide],snapshot).needsUpdate,true);
+  assert.equal(planTrendDiscovery(scope,[guide,live],snapshot).needsUpdate,false);
+  assert.equal(planTrendDiscovery(scope,[decision],snapshot).needsUpdate,false);
+  assert.equal(planTrendDiscovery({...scope,platform:'Google'},[guide],snapshot).needsUpdate,false);
+});
+
+test('status research opens a dated dispatch before another how-to-follow guide',()=>{
+  const guide={title:'Civic Hall hearing: how to attend and live stream',url:'https://paper.ca/2026/12/06/civic-hall-preview'};
+  const official={title:'Official bulletin: Civic Hall hearing is underway',url:'https://council.ca/2026/12/06/bulletin'};
+  const chronicle={title:'Civic Hall live updates from the chamber',url:'https://ledger.ca/live-updates'};
+  const choices=rankDiscoveryLeads([guide,chronicle,official],{topic:'Civic Hall',observedAt:observed,preferUpdates:true});
+  assert.deepEqual(choices,[official,chronicle,guide]);
+});
+
 test('dated X searches try the recent edition ahead of archives, duplicates and standing pages',()=>{
   const current = {url:'https://paper.ca/2026/12/06/council-meeting',title:'Civic Hall meeting live coverage'};
   const archive = {...current,url:'https://paper.ca/2024/01/15/council-meeting'};

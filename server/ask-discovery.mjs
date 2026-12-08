@@ -1,3 +1,5 @@
+import { futureClock, hasDistantDate, previewTitle } from './ask-current-event.mjs';
+
 // These signals choose what to read next. Only passages fetched from a publisher
 // can support the subsequent explanation.
 const day = 86_400_000;
@@ -110,6 +112,34 @@ function recentArticle(page, seen, variants, hashtag, checkEvent) {
     (mentions(page.title, variants) && String(page.excerpt || '').trim().length >= 40);
 }
 
+const timetable = /\b(?:where (?:to|can .*?) (?:watch|stream|listen)|how (?:and where )?to (?:stream|tune in)|start time|kickoff time|schedule|live stream|what time (?:does|is|are)|ways to watch)\b/iu;
+const prospective = /\b(?:scheduled (?:to|for)|expected to|(?:is|are) (?:set|slated|due) to|will (?:begin|start|play|face|meet|convene|perform|vote|speak|hold|host|open|appear)|(?:starts?|begins?|kicks? off) at)\b/iu;
+const announced = /\b(?:announc(?:ed|es)|unveil(?:ed|s)|confirm(?:ed|s)|postpon(?:ed|es)|cancell?(?:ed|s))\b/iu;
+const dispatch = /\b(?:is|are) (?:currently |now )?(?:underway|in progress|in session)|\b(?:has|have) (?:just |already )?(?:begun|started|opened|voted|passed|reached|concluded)|\b(?:began|kicked off|walked out|took effect|voted|passed|approved|was postponed)\b/iu;
+function isPreview(page) {
+  const guide = previewTitle.test(page.title) || timetable.test(page.title);
+  if (!guide && !prospective.test(page.excerpt)) return false;
+  // A newly announced decision can itself be the news, even if the event
+  // it concerns is still in the future.
+  if (announced.test(page.title) || (!guide && announced.test(page.excerpt))) return false;
+  return ![...sentences.segment(page.excerpt)].some(({segment})=>dispatch.test(segment) &&
+    !/\b(?:last (?:week|month|year|season)|previously|days ago|years ago)\b/iu.test(segment));
+}
+
+function dueForUpdate(page, seen) {
+  const at = Date.parse(seen);
+  const text = page.title+' '+page.excerpt;
+  // In discovery an ambiguous time merits another search. Only defer it
+  // when the guide clearly puts the event in the future.
+  const latestDay = new Date(at+14*3_600_000).toISOString().slice(0,10);
+  if (/\bnext (?:week|month|year)\b/iu.test(text) || hasDistantDate(text,latestDay,true)) return false;
+  if (at-Date.parse(page.publishedAt)<day) {
+    if (/\btomorrow\b/iu.test(text) && at-Date.parse(page.publishedAt)<12*3_600_000) return false;
+    if (futureClock(text,at,false) && futureClock(text,at+30*60_000,false)) return false;
+  }
+  return true;
+}
+
 export function planTrendDiscovery(scope, articles, seen) {
   const variants = subjectVariants(scope.topic,articles);
   const localMonth = /^(\p{L}+)\s+\d{1,2},\s+(\d{4})$/u.exec(scope.localDate || '');
@@ -124,7 +154,10 @@ export function planTrendDiscovery(scope, articles, seen) {
     [subject, audience, month].filter(Boolean).join(' '),
     ...sites.map(site => ['site:'+site,subject,month].filter(Boolean).join(' '))
   ] : [];
-  return {needsUpdate:!articles.some(page=>recentArticle(page,seen,variants,/^#/.test(scope.topic),scope.platform==='X')),
+  const checkEvent = scope.platform==='X';
+  const recent = articles.filter(page=>recentArticle(page,seen,variants,/^#/.test(scope.topic),checkEvent));
+  const previewOnly = checkEvent && recent.length>0 && recent.every(isPreview) && recent.some(page=>dueForUpdate(page,seen));
+  return {needsUpdate:!recent.length || previewOnly,previewOnly,
     month,subjectVariants:variants,suggestedQueries,backgroundAlreadyRead};
 }
 
@@ -143,7 +176,7 @@ function dateScore(edition, cutoff) {
   return age >= -1 && age < 8 ? 2 : 0;
 }
 
-export function rankDiscoveryLeads(leads, {topic, month = '', observedAt, knownArticles = []}) {
+export function rankDiscoveryLeads(leads, {topic, month = '', observedAt, knownArticles = [], preferUpdates = false}) {
   const keys = new Set(knownArticles.map(page=>articleKey(page.url)).filter(Boolean));
   const titles = new Set();
   const sites = new Set(knownArticles.map(page=>siteOf(page.url)));
@@ -165,6 +198,11 @@ export function rankDiscoveryLeads(leads, {topic, month = '', observedAt, knownA
     })) continue;
     const name = (lead.title || '') + ' ' + path;
     let score = mentions(name,variants) ? 3 : 0;
+    if (preferUpdates) {
+      const label = fold(name);
+      if (previewTitle.test(label) || timetable.test(label)) score -= 5;
+      else if (dispatch.test(label) || /\b(?:live (?:updates?|coverage|blog|results?|scores?|tracker)|liveblog|as it happen(?:s|ed)|situation report|official (?:results?|bulletin)|gamecast|play by play|minute by minute)\b/iu.test(label)) score += 4;
+    }
     if (edition) score += dateScore(edition,cutoff);
     if ((knownArticles.length || Number.isFinite(cutoff)) && standingPage(lead.url)) score -= 5;
     if (knownArticles.length) {
