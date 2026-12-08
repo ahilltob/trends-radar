@@ -156,6 +156,10 @@ export async function sendAsk(request, response, {
         await settle({env, request:store.request, attempt:budget.attempt, usage:usage.result()});
       }
       if (answer) {
+        if (researchXWhy && answer.researchStatus === 'inconclusive' && !answer.sources?.length) {
+          const saved = answerWithXResearchFallback(postSample,input.context);
+          answer = {...answer,answer:saved.answer,sources:saved.sources};
+        }
         if (episode) {
           const winner = answer.researchStatus === 'explained' && answer.cacheClaims
             ? await writeAskCache({...cache,claims:answer.cacheClaims,researchContext:answer.researchContext})

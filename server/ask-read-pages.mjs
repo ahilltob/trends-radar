@@ -41,8 +41,60 @@ function articleSchema(html) {
 function publicationTime(value) {
   if (typeof value !== 'string' || !/^\d{4}-\d\d-\d\d(?:T\d\d:\d\d(?::\d\d(?:\.\d+)?)?(?:Z|[+-]\d\d:?\d\d))?$/i.test(value)) return null;
   const instant = Date.parse(value);
-  if (!Number.isFinite(instant)) return null;
+  const day = value.slice(0,10), midnight = Date.parse(day);
+  if (!Number.isFinite(instant) || !Number.isFinite(midnight) || new Date(midnight).toISOString().slice(0,10) !== day) return null;
   return value.length === 10 ? value : new Date(instant).toISOString();
+}
+
+const months = new Map();
+for (const locale of ['en-CA','fr-CA']) {
+  for (const length of ['short','long']) {
+    const format = new Intl.DateTimeFormat(locale,{month:length,timeZone:'UTC'});
+    for (let index=0; index<12; index++) {
+      const name = format.format(new Date(Date.UTC(2000,index,1))).toLowerCase().replace(/\.$/u,'');
+      months.set(name,String(index+1).padStart(2,'0'));
+    }
+  }
+}
+
+function publicationDay(label) {
+  const value = plainFeedText(label).toLowerCase().replace(/\./gu,'');
+  const english = /^(\p{L}+) (\d{1,2}),? (\d{4})$/u.exec(value);
+  const french = /^(\d{1,2})(?:er)? (\p{L}+) (\d{4})$/u.exec(value);
+  if (!english && !french) return publicationTime(value);
+  const [,name,day,year] = english || [null,french[2],french[1],french[3]];
+  const month = months.get(name);
+  return month ? publicationTime(year + '-' + month + '-' + day.padStart(2,'0')) : null;
+}
+
+function markedArticleDate(region, property = 'datepublished') {
+  for (const match of region.matchAll(/<(?:time|span|div|data|p|meta)\b[^<>]*\b(?:datePublished|dateModified|field--name-field-date-released)\b[^<>]*>/gi)) {
+    const attrs = attributes(match[0]);
+    const released = property === 'datepublished' && attrs.class?.split(/\s+/u).includes('field--name-field-date-released');
+    const marked = [attrs.itemprop,attrs.property].some(value=>value?.split(/\s+/u).some(prop=>
+      prop.toLowerCase().replace(/^(?:https?:\/\/schema\.org\/|schema:)/u,'') === property));
+    if (!released && !marked) continue;
+    const afterTag = region.slice(match.index+match[0].length,match.index+match[0].length+350);
+    const nested = /^\s*(<time\b[^<>]*>)\s*([^<>]*)/iu.exec(afterTag);
+    const label = nested?.[2] || /^[^<>]*/u.exec(afterTag)[0];
+    const machine = publicationTime(attrs.datetime || attrs.content || attrs.value || (nested && attributes(nested[1]).datetime));
+    const printed = publicationDay(label);
+    // The PMO release field displays a calendar day. Its Drupal time can be a
+    // formatting default rather than a publication hour.
+    const date = released ? printed || machine : machine || printed;
+    if (date) return date;
+  }
+  return null;
+}
+
+function ctvUpdatedTime(visible) {
+  for (const [,paragraph,time] of visible.matchAll(/(<p\b[^<>]*>)\s*(?:last\s+)?updated\s*:\s*(?:&nbsp;|&#160;|&#xa0;|\s)*(<time\b[^<>]*>)/gi)) {
+    if (attributes(paragraph).class?.split(/\s+/u).includes('b-date-custom__date-item')) {
+      const date = publicationTime(attributes(time).datetime);
+      if (date) return date;
+    }
+  }
+  return null;
 }
 
 const restricted = /^(?:just a moment|access denied|verify (?:that )?you are human|checking your browser|robot check|sign in to continue|page not found|403 forbidden|404 not found)\b/i;
@@ -99,7 +151,9 @@ function extractPage(html, url, topic) {
   const meta = Object.create(null);
   for (const [tag] of visible.matchAll(/<meta\b[^>]*>/gi)) {
     const attrs = attributes(tag);
-    if (attrs.content) meta[(attrs.property || attrs.name || attrs.itemprop || '').toLowerCase()] = attrs.content;
+    for (const name of [attrs.property,attrs.name,attrs.itemprop]) {
+      if (attrs.content && name) meta[name.toLowerCase()] ??= attrs.content;
+    }
   }
   const headTitle = plainFeedText(/<title\b[^>]*>([\s\S]*?)<\/title\s*>/i.exec(visible)?.[1] || '');
   const heading = /<h1\b[^>]*>([\s\S]*?)<\/h1\s*>/i.exec(visible);
@@ -126,12 +180,18 @@ function extractPage(html, url, topic) {
   const body = text.length >= 120 ? text : blocks.filter(b => b.prose && (b.tag === 'li' || b.text.length >= 30))
     .map(b => b.text).join(' ');
   if (!hasArticleText(body) || restricted.test(body) || paywall.test(body.slice(0, 320))) return null;
-  const publicationTag = [...region.matchAll(/<time\b[^>]*>/gi)].map(([tag]) => attributes(tag))
-    .find(attrs => attrs.itemprop?.toLowerCase().split(/\s+/).includes('datepublished'));
-  const publishedAt = new URL(url).hostname.replace(/^www\./, '') === 'ctvnews.ca'
+  const host = new URL(url).hostname.replace(/^www\./,'');
+  const issued = publicationTime(meta['dcterms.issued']) || publicationTime(meta['dcterms:issued']) || publicationTime(meta['dc.date.issued']);
+  const publishedAt = host === 'ctvnews.ca'
     ? ctvPublishedTime(visible)
-    : publicationTime(schema.datePublished) || publicationTime(meta['article:published_time']) ||
-      publicationTime(meta.datepublished) || publicationTime(publicationTag?.datetime);
+    : (host === 'pm.gc.ca' && (issued || markedArticleDate(region))) ||
+      publicationTime(schema.datePublished) || publicationTime(meta['article:published_time']) ||
+      publicationTime(meta.datepublished) || publicationTime(meta['schema:datepublished']) || issued || markedArticleDate(region);
+  // An article may have been rewritten after the map snapshot. Preserve its
+  // latest declared editorial update. Site maintenance dates do not date a story.
+  const updatedAt = [publicationTime(schema.dateModified),publicationTime(meta['article:modified_time']),
+    article && markedArticleDate(article,'datemodified'),host === 'ctvnews.ca' && ctvUpdatedTime(visible)]
+    .filter(Boolean).sort().at(-1);
   // Some announcements display a localized date in the byline with no machine
   // timestamp. Keep the printed date as evidence; never infer an ISO timestamp.
   let displayedDate;
@@ -150,7 +210,7 @@ function extractPage(html, url, topic) {
   }
   if (displayedDate) excerpt = ('Byline: ' + displayedDate + '. ' + excerpt).slice(0, 1600);
   const relatedLinks = publisherLinks(markup,url,topic);
-  return { url, title, publishedAt, excerpt:excerpt.trim(), ...(relatedLinks.length && {relatedLinks}) };
+  return { url, title, publishedAt, ...(updatedAt && {updatedAt}), excerpt:excerpt.trim(), ...(relatedLinks.length && {relatedLinks}) };
 }
 
 async function readPage(start, fetchImpl, signal, topic, parse = extractPage) {

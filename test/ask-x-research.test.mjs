@@ -88,7 +88,7 @@ test('sharing the same person across different stories recovers the publisher fa
   const {answer}=await run({postSample,pages:[page],outputs:[discovered(page),generated({kind:'likely_trigger',
     statement:'The summit likely drove the ranking.',support:[{sourceId:1,quote:page.excerpt},{sourceId:2,quote:postSample.posts[0].text}]})]});
   assert.equal(answer.researchStatus,'context');
-  assert.deepEqual(answer.sources.map(source=>source.url),[page.url]);
+  assert.deepEqual(answer.sources.map(source=>source.url),[page.url,'https://x.com/i/web/status/123']);
   assert.match(answer.answer,/accepted an invitation to a summit/);
   assert.doesNotMatch(answer.answer,/likely drove|water distribution/);
 });
@@ -100,6 +100,37 @@ test('a failed read can recover with a different publisher within the call and a
   assert.equal(answer.researchStatus,'explained');
   assert.equal(answer.sources[0].url,followup.url);
   assert.ok(!answer.answer.includes(failed.title));
+});
+
+test('a mirror can lead to an original publisher page and only the page actually read is cited',async()=>{
+  const original={...report,url:'https://transit.example.org/news/closure'};
+  const wrapper={title:'A search mirror of an agency notice',url:'https://mirror.example.net/view?url='+encodeURIComponent(original.url)};
+  const {answer,opened}=await run({outputs:[discovered(wrapper),generated(cause)],pages:[original]});
+  assert.deepEqual(opened[0].map(lead=>lead.url),[original.url]);
+  assert.deepEqual(answer.sources[0],{title:original.title,url:original.url});
+  assert.doesNotMatch(JSON.stringify(answer),/mirror\.example\.net/);
+});
+
+test('an article updated after the selected instant is dropped before searching for an earlier report',async()=>{
+  const rolling={...report,title:'Rolling transit update',updatedAt:'2026-12-07T20:23:00-05:00',
+    excerpt:'SkyTrain service resumed after a later announcement was made.'};
+  const earlier={...followup,updatedAt:'2026-12-07T17:46:00-07:00'};
+  const {answer,calls,opened}=await run({outputs:[discovered(rolling),discovered(rolling,earlier),generated(cause)],pages:[rolling,earlier]});
+  assert.deepEqual(opened.map(leads=>leads.map(lead=>lead.url)),[[rolling.url],[earlier.url]]);
+  const check=JSON.parse(calls.at(-1).input[0].content);
+  assert.equal(check.sources[0].updatedAt,earlier.updatedAt);
+  assert.doesNotMatch(JSON.stringify(check),/later announcement/);
+  assert.match(calls.at(-1).instructions,/event's actual local time zone/);
+  assert.deepEqual(answer.researchContext.articles,[earlier]);
+  assert.equal(answer.sources[0].url,earlier.url);
+});
+
+test('a date-only revision cannot establish what a rolling page said during the same day',async()=>{
+  const rolling={...report,updatedAt:'2026-12-07',excerpt:'SkyTrain reopened at an unknown hour on the day of the observation.'};
+  const earlier={...followup,updatedAt:'2026-12-06'};
+  const {answer}=await run({outputs:[discovered(rolling),discovered(earlier),generated(cause)],pages:[rolling,earlier]});
+  assert.deepEqual(answer.researchContext.articles,[earlier]);
+  assert.equal(answer.sources[0].url,earlier.url);
 });
 
 test('no sampled posts still permits dated publisher context and no invented post corroboration',async()=>{
@@ -116,4 +147,77 @@ test('if no publisher is readable, summarize backed discussion and keep cause un
   assert.deepEqual(answer.sources.map(source=>source.url),['https://x.com/i/web/status/123']);
   assert.match(answer.answer,/One sampled post discusses SkyTrain service closure/);
   assert.match(answer.answer,/could not verify a specific event/);
+});
+
+for (const stage of ['search','reader']) {
+  test('the optional '+stage+' can time out while the first publisher and final synthesis keep their budget',async t=>{
+    const old={...report,publishedAt:'2026-11-06T12:00:00Z'};
+    let elapsed=0, optional;
+    const durations=[], paid=[], received=[];
+    t.mock.method(Date,'now',()=>1_900_000_000_000+elapsed);
+    t.mock.method(AbortSignal,'timeout',duration=>{
+      const controller=new AbortController();
+      durations.push(duration);
+      if (duration<ASK_LIMITS.timeoutMs) optional=controller;
+      return controller.signal;
+    });
+    const failOnTimeout=signal=>{
+      optional.abort(new DOMException('optional step timed out','TimeoutError'));
+      assert.equal(signal.aborted,true);
+      throw signal.reason;
+    };
+    const {answer}=await run({outputs:[],overrides:{
+      usage:{start(name,web){paid.push({name,web});return {received(){received.push(name);}};}},
+      fetchImpl:async (_url,{body,signal})=>{
+        const request=JSON.parse(body);
+        if (paid.length===1) return Response.json({status:'completed',output:discovered(old)});
+        if (paid.length===2) {
+          if (stage==='search') return failOnTimeout(signal);
+          return Response.json({status:'completed',output:discovered(followup)});
+        }
+        assert.equal(signal.aborted,false);
+        assert.equal(request.tools,undefined);
+        const {sources}=JSON.parse(request.input[0].content);
+        assert.equal(sources[0].excerpt,old.excerpt);
+        return Response.json({status:'completed',output:generated({kind:'reported_context',
+          statement:'The agency reported a closure near Central Station.',support:[pubSupport]})});
+      },
+      readPages:async (leads,{signal})=>{
+        if (leads[0].url===old.url) { elapsed=22000; return [old]; }
+        return failOnTimeout(signal);
+      }}});
+    assert.deepEqual(durations,[55000,15000]);
+    assert.deepEqual(paid.map(item=>item.web),[true,true,false]);
+    assert.equal(received.length,stage==='search'?2:3);
+    assert.equal(answer.researchStatus,'context');
+    assert.equal(answer.sources[0].url,old.url);
+    assert.match(answer.answer,/closure near Central Station/);
+  });
+}
+
+test('does not start another paid search when less than twelve seconds remain before synthesis reserve',async t=>{
+  const dated={...report,publishedAt:'2026-11-06'};
+  let elapsed=0;
+  t.mock.method(Date,'now',()=>1_900_000_000_000+elapsed);
+  const {answer,calls}=await run({outputs:[discovered(dated),generated({kind:'reported_context',
+    statement:'The transit agency reported a closure.',support:[pubSupport]})],overrides:{
+    readPages:async()=>{elapsed=30000;return [dated];}}});
+  assert.equal(calls.length,2);
+  assert.equal(calls[1].tools,undefined);
+  assert.match(answer.answer,/agency reported a closure/);
+});
+
+test('an unfinished final model call still returns a cited passage and publisher receipt',async()=>{
+  let calls=0;
+  const {answer}=await run({outputs:[],overrides:{
+    fetchImpl:async()=>{
+      if (++calls===1) return Response.json({status:'completed',output:discovered(report)});
+      return Response.json({status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[]});
+    }}});
+  assert.equal(calls,2);
+  assert.equal(answer.researchStatus,'context');
+  assert.match(answer.answer,/SkyTrain service around Central Station closed December 7 for repairs/);
+  assert.match(answer.answer,/could not finish checking/);
+  assert.deepEqual(answer.sources,[{title:report.title,url:report.url}]);
+  assert.deepEqual(answer.researchContext.articles,[report]);
 });

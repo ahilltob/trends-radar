@@ -415,7 +415,7 @@ export async function runAskAgent({ question, context, history = [], lookup, api
   if (postSample) {
     if (context.mode === 'live' && context.source === 'x' && !savedOnly && (researchXWhy ?? asksForPostOverview(question))) {
       return researchXTrend({sample:postSample,selected:mapContext(context),readPages,webLeads,uniquePages,stop,endsAt,
-        webActions:ASK_LIMITS.webActions,ask:(params,stage)=>askOpenAI(fetchImpl,apiKey,params,stop,stage,usage)});
+        webActions:ASK_LIMITS.webActions,ask:(params,stage,signal=stop)=>askOpenAI(fetchImpl,apiKey,params,signal,stage,usage)});
     }
     const output = await askOpenAI(fetchImpl,apiKey,postSummaryRequest({question,history},postSample),stop,'X post summary',usage);
     return renderPostSummary(output,postSample,question);

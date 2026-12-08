@@ -41,6 +41,62 @@ test('CTV publication matches the original Published field used by replay', asyn
   assert.equal(uncertain.publishedAt, null);
 });
 
+test('keeps the latest declared news edit separately from publication and ignores site maintenance dates',async()=>{
+  const publishedAt = '2026-12-07T23:20:56.000Z';
+  const meta = '<meta property="article:published_time" content="' + publishedAt + '">';
+  const schema = dateModified=>'<script type="application/ld+json">'+JSON.stringify({
+    '@graph':[{'@type':'WebSite',dateModified:'2026-12-10'},{'@type':'NewsArticle',dateModified}]
+  })+'</script>';
+  const maintenance = '<meta name="dcterms.modified" content="2026-12-12">' +
+    '<footer><span itemprop="dateModified">December 13, 2026</span></footer>';
+  for (const [markup,expected] of [
+    [schema('2026-12-07T17:46:38-07:00')+article,'2026-12-08T00:46:38.000Z'],
+    [schema('2026-12-07T16:20:56-07:00')+'<meta property="article:modified_time" content="2026-12-07T20:23:27-05:00">'+article,'2026-12-08T01:23:27.000Z'],
+    [article.replace('<article>','<article><time itemprop="dateModified">December 7, 2026</time>'),'2026-12-07'],
+    [article+maintenance,undefined]
+  ]) {
+    const [result]=await readAskPages([{url}],{fetchImpl:async()=>page(meta+markup)});
+    assert.equal(result.publishedAt,publishedAt);
+    assert.equal(result.updatedAt,expected);
+    assert.equal(result.excerpt,body);
+  }
+  const ctv='https://www.ctvnews.ca/vancouver/article/skytrain-service/';
+  const byline='<p class="b-date-custom__date-item">Updated: <time datetime="2026-12-07T17:46:38-07:00">5:46 p.m.</time></p>';
+  const [ctvResult]=await readAskPages([{url:ctv}],{fetchImpl:async()=>page(article+byline)});
+  assert.equal(ctvResult.updatedAt,'2026-12-08T00:46:38.000Z');
+});
+
+test('uses the PMO release day for a dated announcement, without conflating later edits or scheduled visits', async () => {
+  const lead = {url:'https://www.pm.gc.ca/en/news/news-releases/2026/12/04/official-visit'};
+  const markup = '<title>Official visit announced</title><article>' +
+    '<div class="field-content Itineraries-news-article-date"><div class="field field--name-field-date-released field--item">' +
+    '<time datetime="2026-12-04T15:00:00Z">December 4, 2026</time></div></div>' +
+    '<p>The prime minister announced today that the delegation will visit Toronto on December 11 and then continue to Ottawa on December 12 for meetings with Canadian officials.</p>' +
+    '<time datetime="2026-12-07">Updated December 7, 2026</time></article>';
+  const meta = '<meta property="article:published_time" content="Fri, 12/04/2026 - 07:18">' +
+    '<meta name="dcterms.issued" title="W3CDTF" content="2026-12-04">' +
+    '<meta name="dcterms.modified" title="W3CDTF" content="2026-12-07">';
+  for (const html of [meta+markup,markup,meta+markup.replace('field--name-field-date-released','other'),
+    markup.replace('December 4, 2026','4 décembre 2026').replace('datetime="2026-12-04T15:00:00Z"','')]) {
+    const [result] = await readAskPages([lead],{fetchImpl:async()=>page(html)});
+    assert.equal(result.publishedAt,'2026-12-04');
+    assert.match(result.excerpt,/announced today/);
+  }
+});
+
+test('uses a marked publication date in article markup and ignores unrelated visible dates',async()=>{
+  for (const [field,expected] of [
+    ['<span property="schema:datePublished" content="2026-12-04T08:00:00-05:00">Published</span>','2026-12-04T13:00:00.000Z'],
+    ['<span itemprop="datePublished">December 4, 2026</span>','2026-12-04'],
+    ['<span itemprop="datePublished">February 31, 2026</span>',null],
+    ['<span itemprop="dateModified">December 7, 2026</span><time datetime="2026-12-11">December 11, 2026</time>',null]
+  ]) {
+    const html = article.replace('<article>','<article>'+field);
+    const [result] = await readAskPages([{url}],{fetchImpl:async()=>page(html)});
+    assert.equal(result.publishedAt,expected);
+  }
+});
+
 test('stops after two distinct readable pages and returns the final publisher URL', async () => {
   const calls = [];
   const leads = ['http://cbc.ca/story', 'https://reader@cbc.ca/story', 'https://cbc.ca:444/story',

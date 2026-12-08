@@ -126,11 +126,13 @@ export function mountAsk({onReplay}) {
     start.hidden = true;
     turns.setAttribute('aria-busy','true');
     turns.append(element('p','ask-question',question));
-    progress.textContent = !sample && scope.mode === 'live' && scope.source === 'x' && scope.topicId && question === 'Why is this trending?'
+    const liveXTopic = !sample && scope.mode === 'live' && scope.source === 'x' && Boolean(scope.topicId);
+    progress.textContent = liveXTopic && question === 'Why is this trending?'
       ? 'Looking for posts and reporting about this trend…' : 'Checking the saved records…';
     progress.scrollIntoView({block:'nearest'});
     const controller = new AbortController();
-    const pending = {controller, question, timeout:setTimeout(() => controller.abort(), 75_000)};
+    // A cold post lookup can run before the research clock starts. Let the hosted route finish both.
+    const pending = {controller, question, timeout:setTimeout(() => controller.abort(), liveXTopic ? 120_000 : 75_000)};
     request = pending;
     const payload = {question, context:scope, history:history.slice(-6), ...(researchToken && {researchToken})};
     try {

@@ -241,6 +241,16 @@ test('an unverified X Why and a blocked research budget give an honest, linked r
   assert.match(body.notice,/monthly AI allowance/);
 });
 
+test('when research finds no supported claims, Why still cites the verified snapshot and the post-search result',async()=>{
+  const {body}=await ask({question:why,readXPosts:async()=>verified([]),
+    run:async()=>({mode:'ai',evidenceType:'x_research',researchStatus:'inconclusive',partial:true,answer:'No trigger',sources:[]})});
+  assert.equal(body.mode,'ai');
+  assert.equal(body.researchStatus,'inconclusive');
+  assert.match(body.answer,/Canada X feed/);
+  assert.match(body.answer,/no matching public posts/);
+  assert.equal(body.sources[0].time,at);
+});
+
 test('a factual follow-up can use authenticated publisher passages for the same X snapshot',async()=>{
   const evidence={topic:'Asians',articles:[{url:'https://metro.example/report',title:'Event report',
     publishedAt:before,excerpt:'The event report describes the planned station closure.'}]};
