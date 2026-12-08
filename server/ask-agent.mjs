@@ -413,7 +413,7 @@ export async function runAskAgent({ question, context, history = [], lookup, api
   const stop = signal ? AbortSignal.any([signal, deadline]) : deadline;
   if (postSample) {
     const output = await askOpenAI(fetchImpl,apiKey,postSummaryRequest({question,history},postSample),stop,'X post summary',usage);
-    return renderPostSummary(output,postSample);
+    return renderPostSummary(output,postSample,question);
   }
   const selected = mapContext(context);
   const replay = selected.mode === 'replay';

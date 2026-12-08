@@ -5,7 +5,7 @@ import { askBudgetConfig, reserveAskBudget, settleAskBudget } from './ask-budget
 import { createAskUsage } from './ask-usage.mjs';
 import { finalizeResearchAnswer, maxResearchTokenChars, readResearchToken } from './ask-context.mjs';
 import { answerFromRecords } from './ask-saved.mjs';
-import { answerWithPostExcerpts, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
+import { answerWithPostExcerpts, asksForPostOverview, isXPostQuestion, loadAskPostSample } from './ask-x-posts.mjs';
 
 const maxBytes = 24 * 1024;
 const bad = (message, status = 400) => Object.assign(new Error(message), {status});
@@ -163,7 +163,8 @@ export async function sendAsk(request, response, {
     if (postSample) {
       const postNotice = {disabled:'AI summaries are off.',limit:'The remaining monthly AI allowance was too low to summarize these posts.',
         unavailable:'The AI allowance could not be checked.'}[budget.reason] || notice;
-      return reply(200,answerWithPostExcerpts(postSample,input.context,postNotice,budget.reserved && !notice));
+      return reply(200,answerWithPostExcerpts(postSample,input.context,postNotice,
+        budget.reserved && !notice && !asksForPostOverview(input.question)));
     }
     if (!input.savedOnly && isTopicDetail(input.question,input.context,input.priorResearch)) {
       return reply(200,{mode:'saved',partial:true,sources:[],answer:'The saved feed records do not answer that question.',

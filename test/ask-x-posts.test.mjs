@@ -98,6 +98,29 @@ test('an authentic quote cannot support invented names, numbers or concrete deta
     assert.match(body.answer,/I am concerned about hostility/);
   }
 });
+
+test('a broad Why can give a useful attributed digest of the selected passages when the proposed theme overreaches',async()=>{
+  const excerpt = 'hostility toward Asians in these replies';
+  const {body} = await ask({summary:()=>[{kind:'answer',statement:'a documentary about the replies',
+    support:[{sourceId:1,quote:excerpt}]}]});
+  assert.equal(body.evidenceType,'x_posts');
+  assert.match(body.answer,/how people used/);
+  assert.match(body.answer,new RegExp('@two wrote, “'+excerpt+'” \\[1\\]'));
+  assert.doesNotMatch(body.answer,/couldn’t verify|documentary|I am concerned/);
+  assert.deepEqual(body.sources.map(source=>source.url),['https://x.com/i/web/status/13']);
+});
+
+test('with no proposed themes, a broad Why leads with self-contained posts and preserves the limits of the sample',async()=>{
+  const {body} = await ask({posts:[row(31,'blanket','Asians always run all these clubs.'),
+    row(32,'reply','@another That is exactly how I feel about it.'),
+    row(33,'speaker','I saw a conversation about Asians in my local club. '+ 'More details. '.repeat(20))],
+    summary:()=>[]});
+  assert.deepEqual(body.sources.map(source=>source.url),['https://x.com/i/web/status/33','https://x.com/i/web/status/32','https://x.com/i/web/status/31']);
+  assert.match(body.answer,/@speaker wrote, .*…”.*\[1\]/u);
+  assert.match(body.answer,/cannot establish what drove the ranking/);
+  assert.doesNotMatch(body.answer,/couldn’t verify/);
+});
+
 test('empty, missing, and unavailable X samples never call AI or web research',async()=>{
   assert.match((await ask({posts:[],reserve:never})).body.answer,/no matching posts/);
   assert.match((await ask({readXPosts:async()=>{throw Object.assign(new Error(),{status:404});},reserve:never})).body.answer,/selected X feed/);
