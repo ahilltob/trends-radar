@@ -50,7 +50,7 @@ Use **Node.js 22.14 or newer**. Extract the project, open a terminal in its **Tr
 node server/main.mjs
 ```
 
-Open **http://127.0.0.1:3000**. No dependency installation is required. The local app uses sample snapshots until collection is enabled or saved snapshots are available. The data selector lets you switch between **Sample data** and **Collected feeds** in either workspace.
+Open **http://127.0.0.1:3000**. No dependency installation is required. The local web app opens on **Collected feeds**. Choose **Sample data** from the data selector to use the fictional walkthrough.
 
 From the opening map, Canada and the U.S. stay selectable for the first three typical mouse-wheel steps. The fourth reveals province and state click targets. Trackpads transition at the same magnification. Clicking a country sooner opens its national lists immediately.
 
@@ -72,7 +72,7 @@ For a personal demo, Vercel Hobby serves the map and Supabase Free collects and 
    ```
 
 4. Import this GitHub repository into Vercel and use the repository root. In the project's **Environment Variables**, set `SUPABASE_URL` and `SUPABASE_PUBLISHABLE_KEY` from Supabase's **Connect** dialog. Set `RADAR_READ_TOKEN` to the first output line and mark it as sensitive. Apply all three to Production and deploy.
-5. Open the Vercel URL and choose **Collected feeds**. In **Feed status**, confirm a successful Google poll, then open Canada. **Sample data** gives you the fictional walkthrough at any time.
+5. Open the Vercel URL. **Collected feeds** is selected by default. In **Feed status**, confirm a successful Google poll, then open Canada. **Sample data** gives you the fictional walkthrough at any time.
 
 Paid X collection starts disabled. To add hourly trends and click-to-load example posts, follow the [X setup](supabase/README.md#enable-x-when-ready).
 

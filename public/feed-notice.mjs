@@ -13,8 +13,9 @@ export function mountFeedNotice(container) {
     const timeout = error?.name === 'TimeoutError' || /timed?\s*out|timeout/i.test(error?.message || '');
     const reason = timeout ? 'The feed request timed out.' : 'Collected feeds are temporarily unavailable.';
     const hasSavedSnapshots = mode === 'live';
-    const fallback = hasSavedSnapshots ? 'Showing the last saved snapshots.' : 'Showing fictional sample data.';
-    show(reason+' '+fallback, () => {
+    const fallback = hasSavedSnapshots ? ' Showing the last saved snapshots.' :
+      mode === 'sample' ? ' Showing fictional sample data.' : '';
+    show(reason+fallback, () => {
       show(hasSavedSnapshots ? 'Refreshing collected feeds…' : 'Loading collected feeds…');
       return onRetry();
     });

@@ -1,4 +1,5 @@
 import { icon, stampIcons } from './icons.mjs';
+import { GOOGLE_CATALOG } from './geo/places.mjs';
 import { SAMPLE, samplePostsForPlace, sampleRankHistory } from './sample.mjs';
 import { mountLive } from './live.mjs';
 import { renderMap, zoomMap, resetMap, focusMap } from './map.mjs';
@@ -27,13 +28,17 @@ const formatTime = t => timeFmt.format(new Date(t));
 const replayTime = t => t % 60_000 ? secondsFmt.format(t) : formatTime(t);
 const formatDate = t => dateFmt.format(new Date(t));
 const kindNames = {country:'Country',province:'Province',territory:'Territory',state:'State',district:'District',metro:'U.S. metro',city:'City'};
-const state = {data:SAMPLE,view:'live',source:'both',topicId:'aurora',now:Date.parse(SAMPLE.initialTime),start:Date.parse(SAMPLE.start),
-  end:Date.parse(SAMPLE.end),country:'all',level:'all',selectedId:null,speed:1,playing:false,search:''};
+const emptyCollectedReport = {mode:'live',topics:[],observations:[],locations:GOOGLE_CATALOG.map(place=>({...place,source:'google'}))};
+const startupTime = Date.now();
+const state = {data:offlineFile?SAMPLE:emptyCollectedReport,view:'live',source:'both',topicId:offlineFile?'aurora':null,
+  now:offlineFile?Date.parse(SAMPLE.initialTime):startupTime,start:offlineFile?Date.parse(SAMPLE.start):startupTime,
+  end:offlineFile?Date.parse(SAMPLE.end):startupTime,country:'all',level:'all',selectedId:null,speed:1,playing:false,search:''};
 let frame = [], places = [], replayRows = [], interval, liveRefresh, modeVersion = 0, dialogVersion=0;
 const rankCache = new Map();
 let rankRevision = '', currentHistory = null, rankById = new Map();
 const sampleIndex = indexReport(SAMPLE);
-let reportIndex = sampleIndex, observations = sampleIndex.rows, locationIndex = sampleIndex.locations;
+let reportIndex = offlineFile ? sampleIndex : indexReport(state.data);
+let observations = reportIndex.rows, locationIndex = reportIndex.locations;
 const activeTopic = () => reportIndex.topics.get(state.topicId);
 function useIndex(index) {
   reportIndex = index; observations = index.rows; locationIndex = index.locations;
@@ -49,7 +54,7 @@ let ask;
 let pinnedHeadline = null, pinExpires = Infinity;
 let feedStart = state.start, feedEnd = state.end;
 let replayScope = {};
-let collectedMapLoad = null;
+let collectedMapLoad = false;
 function pinHeadline(article) {
   pinnedHeadline = article;
   pinExpires = article ? headlineExpiry(article) : Infinity;
@@ -61,7 +66,6 @@ function pinHeadline(article) {
   return range;
 }
 function openTopicWindow(topicId, article=null) {
-  if (collectedMapLoad?.automatic) collectedMapLoad.replay = false;
   state.topicId = topicId;
   replayScope = {source:state.source, country:state.country, kinds:levelKinds[state.level]};
   state.now = pinHeadline(article).cursor;
@@ -87,9 +91,9 @@ function setMapBusy(id, busy) {
   label.textContent = busy ? 'Loading complete trend map data…' : '';
 }
 function updateMapLoading() {
-  setMapBusy('live-map', Boolean(collectedMapLoad));
+  setMapBusy('live-map', collectedMapLoad);
   const waitingForRanks = currentHistory?.pending && !coverageNote() && !historyAt(state.now);
-  setMapBusy('map', Boolean(collectedMapLoad?.replay || waitingForRanks));
+  setMapBusy('map', collectedMapLoad || Boolean(waitingForRanks));
 }
 function pause() { clearTimeout(interval); state.playing=false; renderPlay(); }
 function renderPlay() {
@@ -156,7 +160,7 @@ async function readLiveReport() {
       if (data.status) savedReport.status = data.status;
       return savedReport;
     }
-    if (!Array.isArray(data.observations)) throw new Error('Invalid live feed report.');
+    if (![data.observations,data.topics,data.locations].every(Array.isArray)) throw new Error('Invalid live feed report.');
     savedReport = data;
     return savedReport;
   })();
@@ -424,7 +428,7 @@ function renderFrame(){
   updateMapLoading();
   if (outside) $('map-count').textContent=outside;
   else if (currentHistory?.error) $('map-count').innerHTML='Positions unavailable · <button type="button" class="text-btn" data-rank-retry>Retry</button>';
-  else if (currentHistory && !history) $('map-count').textContent='Loading positions…';
+  else if (collectedMapLoad || (currentHistory && !history)) $('map-count').textContent='Loading positions…';
   else $('map-count').textContent=state.source==='both' ? googleCount+' Google · '+(activeIds.size-googleCount)+' X'
     : activeIds.size+' '+(activeIds.size===1?'feed':'feeds')+' listing this topic';
   renderTimeline();
@@ -455,6 +459,7 @@ function render() {
     : headlines?'Compare publisher coverage with searches and conversations across Canada and the U.S.':'Pick a story to replay its feed positions on Google and X.';
   $('mode-label').textContent=isSample()?'Sample data':'Collected feeds';
   $('mode-button').classList.toggle('live',!isSample());
+  $('ask-launch').disabled=state.data===emptyCollectedReport;
   for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('chosen',b.dataset.mode===state.data.mode);
   $('footer-status').textContent=isSample()?'Sample data · Fictional feed snapshots':'Collected data · Saved feed snapshots';
   if(browsing || headlines){
@@ -602,32 +607,38 @@ function watchCollector(version){
   liveRefresh=setInterval(refresh,30000);
   return refresh;
 }
-async function setMode(mode,automatic=false){
+async function setMode(mode){
   closeMenus();
-  if(mode==='live' && !isSample())return;
+  if(mode==='live' && !isSample() && (collectedMapLoad || state.data!==emptyCollectedReport))return;
   const version=++modeVersion;
   if(mode==='sample'){
-    collectedMapLoad=null;clearInterval(liveRefresh);feedNotice.show();
+    collectedMapLoad=false;clearInterval(liveRefresh);feedNotice.show();
     if(!isSample())selectDataset(SAMPLE);
     updateMapLoading();return;
   }
   if(offlineFile){
-    if(!automatic)modal('Connect collected feeds','<p>This file includes Live and Replay with sample data. Open the local project to collect Google and X feeds.</p>'+collectorInstructions);
+    modal('Connect collected feeds','<p>This file includes Live and Replay with sample data. Open the local project to collect Google and X feeds.</p>'+collectorInstructions);
     return;
   }
   try{
     feedNotice.show();
-    if(!automatic && savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
-    collectedMapLoad={automatic,replay:!automatic};
+    if(savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
+    collectedMapLoad=true;
+    if(isSample())selectDataset(emptyCollectedReport);
     updateMapLoading();
     const data=await readLiveReport();if(version!==modeVersion)return;
-    feedNotice.show();
-    if(automatic && !data.status.google.enabled && !data.status.x.enabled && !data.latestFeeds?.length)return;
-    if(automatic && (state.view==='news' || (state.view==='replay' && !collectedMapLoad.replay) || $('ask-panel').open))return;
-    selectDataset(data);watchCollector(version);
-  }catch(err){if(version===modeVersion)feedNotice.failed(err, state.data.mode, () => setMode('live'));}
+    applyLive(data,true);
+    collectedMapLoad=false;
+    render();
+    watchCollector(version);
+  }catch(err){if(version===modeVersion)feedNotice.failed(err, null, () => setMode('live'));}
   finally {
-    if(version===modeVersion){collectedMapLoad=null;updateMapLoading();}
+    if(version===modeVersion){
+      const wasLoading=collectedMapLoad;
+      collectedMapLoad=false;
+      if(wasLoading && state.view==='replay')renderFrame();
+      else updateMapLoading();
+    }
   }
 }
 
@@ -635,11 +646,7 @@ stampIcons();
 $('geo-menu').insertAdjacentHTML('beforeend','<div class="menu-heading">Location</div><select class="feed-select" id="feed-jump" aria-label="Find a feed"></select>');
 $('nav-live').onclick=()=>setView('live');
 $('nav-replay').onclick=()=>{
-  if(state.view!=='replay'){
-    openTopicWindow(state.topicId,pinnedHeadline);
-    // Going straight to Replay also waits for the initial collected dataset.
-    if(collectedMapLoad)collectedMapLoad.replay=true;
-  }
+  if(state.view!=='replay')openTopicWindow(state.topicId,pinnedHeadline);
   setView('replay');
 };
 $('nav-news').onclick=()=>setView('news');
@@ -768,9 +775,9 @@ $('feature-wrap').addEventListener('click', event => {
   if (event.target.closest('[data-ask-story]')) openAsk(state.topicId,state.source,'Why is this trending?');
 });
 ask=mountAsk({onReplay:openAskReplay});
-liveController=mountLive($('live-view'),{data:SAMPLE,onReplay:id=>replayTopic(id),onPosts:viewPosts,
+liveController=mountLive($('live-view'),{data:state.data,onReplay:id=>replayTopic(id),onPosts:viewPosts,
   onAsk:(id,source)=>openAsk(id,source,'Why is this trending?')});
 news=mountNews({readApi,onReplay:replayTopic,onSeek:seekReplay,onOpen:()=>setView('news'),
   onLoad:()=>{if(state.view==='news')updateNews();else if(state.view==='replay'){renderFrame();if(state.playing)startClock();}}});
 render();
-if(!offlineFile)setMode('live',true);
+if(!offlineFile)setMode('live');

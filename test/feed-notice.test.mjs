@@ -46,3 +46,12 @@ test('a refresh failure identifies retained snapshots and offers another retry a
   retry.onclick();
   assert.equal(container.hidden, true);
 });
+
+test('an initial feed failure can be retried with no dataset shown', () => {
+  const {container, label, retry, notice} = noticeFixture();
+  notice.failed(new Error('Upstream collector unavailable'), null, () => notice.show());
+  assert.equal(label.textContent, 'Collected feeds are temporarily unavailable.');
+  assert.equal(retry.hidden, false);
+  retry.onclick();
+  assert.equal(container.hidden, true);
+});
