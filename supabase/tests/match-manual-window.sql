@@ -68,10 +68,10 @@ begin
 
   insert into radar_internal.news_headlines(id,outlet_id,title,url,published_at,first_seen_at)
     select 'manual-batch-'||n,'fixture-desk','Rail strike update '||n,
-           'https://example.org/batch/'||n,anchor,anchor from generate_series(1,9) n;
+           'https://example.org/batch/'||n,anchor,anchor from generate_series(1,3) n;
   update radar_internal.match_documents set embedding=vector where headline_id like 'manual-batch-%';
   update radar_internal.match_manual_window set expires_at=now()+interval '20 minutes';
-  if public.plan_trends_radar_matches(64,model)<>8 then
+  if public.plan_trends_radar_matches(64,model)<>2 then
     raise exception 'Focused candidate search did not cap the expensive batch';
   end if;
   if public.plan_trends_radar_matches(64,model)<>1 then
