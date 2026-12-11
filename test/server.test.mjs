@@ -7,7 +7,7 @@ import test from 'node:test';
 import { createRadarServer } from '../server/main.mjs';
 import { RadarStore, topicId } from '../server/store.mjs';
 import { GOOGLE_LOCATIONS } from '../server/google.mjs';
-import { unpackLiveReport } from '../public/observation-wire.mjs';
+import { mergeLiveDelta, unpackLiveReport } from '../public/observation-wire.mjs';
 
 const city = { id: 'x-toronto', name: 'Toronto', country: 'CA', kind: 'city', lat: 43.65, lon: -79.38 };
 const firstStory = 'Northern lights';
@@ -84,6 +84,28 @@ test('compact live transport preserves first sightings and full latest lists acr
   assert.deepEqual(decoded.latestFeeds, full.latestFeeds);
   assert.equal(decoded.revision, full.revision);
   assert.equal(unpackLiveReport(full), full);
+});
+
+test('compact live delta transfers only newly changed sightings and merges cleanly', async t => {
+  const store = await journal(t);
+  const google = GOOGLE_LOCATIONS[0];
+  const app = await start(store, {}, {}, [google]);
+  t.after(app.close);
+  await store.record({ type: 'feed', source: 'google', locationId: google.id, time: timestamp, rows: [{ title: firstStory }] });
+  const initial = unpackLiveReport((await app.get('/api/live', { 'x-radar-format': 'compact' })).body);
+  const later = '2026-12-01T15:15:00.000Z';
+  await store.record({ type: 'feed', source: 'google', locationId: google.id, time: later, rows: [{ title: firstStory }, { title: secondStory }] });
+  const delta = (await app.get('/api/live?since=' + encodeURIComponent(initial.revision) + '&delta=1', { 'x-radar-format': 'compact' })).body;
+  assert.equal(delta.delta, true);
+  assert.equal(delta.baseRevision, initial.revision);
+  assert.equal(delta.firstSightings.entries.length, 1);
+  const merged = mergeLiveDelta(initial, delta);
+  const freshFull = unpackLiveReport((await app.get('/api/live', { 'x-radar-format': 'compact' })).body);
+  assert.deepEqual(merged.observations, freshFull.observations);
+  assert.deepEqual(merged.topics, freshFull.topics);
+  assert.deepEqual(merged.latestFeeds, freshFull.latestFeeds);
+  assert.equal(merged.revision, freshFull.revision);
+  assert.equal(mergeLiveDelta({ ...initial, revision: 'stale' }, delta), null);
 });
 
 test('paid polling and post lookups require both explicit opt-in and a bearer token', async t => {

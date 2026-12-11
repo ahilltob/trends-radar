@@ -117,11 +117,11 @@ export async function createRadarServer({
     return {...cycle, state, ok, failed:errors.length, skipped, error:errors.at(-1)?.error ?? null};
   }
 
-  function sourceStatus(source) {
-    const current = progress[source];
-    const health = Array.from(store.health[source].values())
+  function sourceStatus(source, sourceStore = store) {
+    const current = sourceStore === store ? progress[source] : null;
+    const health = Array.from(sourceStore.health[source].values())
       .filter(place => source !== 'google' || allowedGoogleIds.has(place.locationId));
-    const previous = source === 'google' ? previousGoogleCycle(store.cycles.google, health) : store.cycles.x;
+    const previous = source === 'google' ? previousGoogleCycle(sourceStore.cycles.google, health) : sourceStore.cycles.x;
     const last = current || previous || {};
     const lastSuccessAt = health.reduce((latest, place) =>
       place.lastSuccessAt && (!latest || place.lastSuccessAt > latest) ? place.lastSuccessAt : latest, null);
@@ -134,31 +134,52 @@ export async function createRadarServer({
     } else if (!active) {
       state = source === 'x' && xOptIn && !xHasKey ? 'needs-key' : 'off';
     }
-    if (storageErrors[source]) state = 'error';
+    if (sourceStore === store && storageErrors[source]) state = 'error';
     return {
       enabled: active, configured: source === 'google' || xHasKey || Boolean(store.externalScheduler && previous),
       state, intervalMinutes: minutes[source],
-      locationCount: source === 'google' ? locationsGoogle.length : store.currentXLocations.length,
+      locationCount: source === 'google' ? locationsGoogle.length : sourceStore.currentXLocations.length,
       lastStartedAt: last.startedAt ?? null, lastCompletedAt: previous?.completedAt ?? null,
       lastSuccessAt, nextPollAt: store.externalScheduler ? (active ? previous?.nextScheduledAt ?? null : null) : nextRun[source],
       successfulLocations: last.ok ?? 0, failedLocations: last.failed ?? 0,
-      skippedLocations: last.skipped ?? 0, lastError: storageErrors[source] || last.error || null,
+      skippedLocations: last.skipped ?? 0, lastError: (sourceStore === store && storageErrors[source]) || last.error || null,
       ...(source === 'x' ? {
         paidCollectionEnabled: xOptIn,
-        unconfirmedCountries: store.directoryCheckedAt && store.directoryComplete !== false && store.directoryIncludesCountries
-          ? X_LOCATIONS.filter(place => place.kind === 'country' && !store.currentXLocations.some(item => item.id === place.id)).map(place => place.name)
+        unconfirmedCountries: sourceStore.directoryCheckedAt && sourceStore.directoryComplete !== false && sourceStore.directoryIncludesCountries
+          ? X_LOCATIONS.filter(place => place.kind === 'country' && !sourceStore.currentXLocations.some(item => item.id === place.id)).map(place => place.name)
           : [],
-        unconfirmedCities: store.directoryCheckedAt && store.directoryComplete !== false
-          ? X_CITIES.filter(city => !store.currentXLocations.some(item => item.id === city.id)).map(city => city.name)
+        unconfirmedCities: sourceStore.directoryCheckedAt && sourceStore.directoryComplete !== false
+          ? X_CITIES.filter(city => !sourceStore.currentXLocations.some(item => item.id === city.id)).map(city => city.name)
           : [],
-        directoryCheckedAt: store.directoryCheckedAt ?? null,
-        directoryMethod: store.directoryMethod ?? null
+        directoryCheckedAt: sourceStore.directoryCheckedAt ?? null,
+        directoryMethod: sourceStore.directoryMethod ?? null
       } : {})
     };
   }
 
-  function status() {
-    return { google: sourceStatus('google'), x: sourceStatus('x') };
+  function status(sourceStore = store) {
+    return { google: sourceStatus('google', sourceStore), x: sourceStatus('x', sourceStore) };
+  }
+
+  function locationsFor(sourceStore = store) {
+    const catalog = new Map(X_LOCATIONS.map(location => [location.id, location]));
+    for (const [id, location] of sourceStore.xLocations) catalog.set(id, { ...catalog.get(id), ...location });
+    const confirmed = new Set(sourceStore.currentXLocations.map(location => location.id));
+    const xLocations = Array.from(catalog.values(), location => {
+      const checked = sourceStore.directoryCheckedAt && sourceStore.directoryComplete !== false && (location.kind !== 'country' || sourceStore.directoryIncludesCountries);
+      const directoryStatus = confirmed.has(location.id) ? 'verified' : checked ? 'unsupported' : 'unverified';
+      return { ...location, source: 'x', directoryStatus };
+    });
+    return [...locationsGoogle, ...xLocations];
+  }
+
+  function formatLiveBody(request, base, report) {
+    if (request.headers?.['x-radar-format'] === 'compact') {
+      const { observations, ...rest } = report;
+      const firstSightings = packFirstSightings(observations, report.topics);
+      return { ...base, ...rest, firstSightings };
+    }
+    return { ...base, ...report };
   }
 
   function schedule(source, when) {
@@ -292,39 +313,81 @@ export async function createRadarServer({
     if (pathname === '/api/x/posts') {
       return sendXPosts(request, response, {env, readXPosts});
     }
-    if (store.externalScheduler && ['/api/status', '/api/live', '/api/replay'].includes(pathname)) {
-      try { await store.refresh(); }
-      catch (error) { return json(response, 503, {error:cleanError(error)}); }
-    }
-    if (pathname === '/api/status') return json(response, 200, status());
     if (pathname === '/api/replay') {
+      if (store.replayFromDatabase) {
+        let page;
+        try {
+          page = await store.readReplayPage(url.searchParams.get('topic'), allowedGoogleIds, url.searchParams.get('cursor'));
+        } catch (error) {
+          return json(response, 503, { error: cleanError(error) });
+        }
+        if (page.notFound) return json(response, 404, { error: 'Unknown replay topic.' });
+        if (page.invalidCursor) return json(response, 400, { error: 'Invalid replay cursor.' });
+        return json(response, 200, page);
+      }
+      if (store.externalScheduler) {
+        try { await store.refresh(); }
+        catch (error) { return json(response, 503, {error:cleanError(error)}); }
+      }
       const topic = store.topics.get(url.searchParams.get('topic'));
       if (!topic) return json(response, 404, { error: 'Unknown replay topic.' });
       const page = store.rankHistory.page(topic, allowedGoogleIds, url.searchParams.get('cursor'));
       if (!page) return json(response, 400, { error: 'Invalid replay cursor.' });
       return json(response, 200, page);
     }
+    if (pathname === '/api/status') {
+      if (store.externalScheduler) {
+        try { await store.refresh(); }
+        catch (error) { return json(response, 503, {error:cleanError(error)}); }
+      }
+      return json(response, 200, status());
+    }
     if (pathname === '/api/live') {
-      const revision = String(store.cursor ?? store.eventsApplied);
-      if (url.searchParams.get('since') === revision) {
-        return json(response, 200, { unchanged: true, revision, status: status() });
+      const sinceParam = url.searchParams.get('since');
+      const wantsDelta = store.liveSnapshot !== 'current' && url.searchParams.get('delta') === '1' &&
+        sinceParam !== null && /^\d+$/.test(sinceParam);
+      const sinceSeq = wantsDelta ? Number(sinceParam) : null;
+
+      // Serve an incremental delta on a cold cloud worker without downloading
+      // the full all-time sightings archive.
+      if (wantsDelta && Number.isSafeInteger(sinceSeq) && store.externalScheduler &&
+          store.liveSnapshot === 'live' && store.cursor === 0 && typeof store.readLiveDelta === 'function') {
+        let delta;
+        try { delta = await store.readLiveDelta(sinceSeq); }
+        catch (error) { return json(response, 503, {error:cleanError(error)}); }
+        if (delta?.unchanged) {
+          return json(response, 200, { unchanged: true, revision: String(delta.through) });
+        }
+        if (delta) {
+          const report = delta.store.report(allowedGoogleIds);
+          return json(response, 200, formatLiveBody(request, {
+            mode: 'live', delta: true, baseRevision: sinceParam, revision: String(delta.through),
+            locations: locationsFor(delta.store), status: status(delta.store)
+          }, report));
+        }
       }
-      const catalog = new Map(X_LOCATIONS.map(location => [location.id, location]));
-      for (const [id, location] of store.xLocations) catalog.set(id, { ...catalog.get(id), ...location });
-      const confirmed = new Set(store.currentXLocations.map(location => location.id));
-      const xLocations = Array.from(catalog.values(), location => {
-        const checked = store.directoryCheckedAt && store.directoryComplete !== false && (location.kind !== 'country' || store.directoryIncludesCountries);
-        const directoryStatus = confirmed.has(location.id) ? 'verified' : checked ? 'unsupported' : 'unverified';
-        return { ...location, source: 'x', directoryStatus };
-      });
-      const locations = [...locationsGoogle, ...xLocations];
+
+      if (store.externalScheduler) {
+        try { await store.refresh(); }
+        catch (error) { return json(response, 503, {error:cleanError(error)}); }
+      }
+      const currentRevision = store.cursor ?? store.eventsApplied;
+      const revision = String(currentRevision);
+      const scope = store.liveSnapshot === 'current' ? {currentOnly:true} : {};
+      if (sinceParam === revision) {
+        return json(response, 200, { unchanged: true, revision, ...scope, status: status() });
+      }
+      const locations = locationsFor(store);
+      if (wantsDelta && Number.isSafeInteger(sinceSeq) && sinceSeq >= 0 && sinceSeq < currentRevision) {
+        const report = store.report(allowedGoogleIds, { since: sinceSeq });
+        return json(response, 200, formatLiveBody(request, {
+          mode: 'live', delta: true, baseRevision: sinceParam, revision, locations, status: status()
+        }, report));
+      }
       const report = store.report(allowedGoogleIds);
-      if (request.headers?.['x-radar-format'] === 'compact') {
-        const { observations, ...rest } = report;
-        const firstSightings = packFirstSightings(observations, report.topics);
-        return json(response, 200, { mode: 'live', revision, locations, ...rest, firstSightings, status: status() });
-      }
-      return json(response, 200, { mode: 'live', revision, locations, ...report, status: status() });
+      return json(response, 200, formatLiveBody(request, {
+        mode: 'live', revision, ...scope, locations, status: status()
+      }, report));
     }
     if (pathname.startsWith('/api/')) return json(response, 404, { error: 'Unknown API endpoint.' });
     return serveFile(request, response, pathname);

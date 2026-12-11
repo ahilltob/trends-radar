@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSupabaseStore, supabaseConfigured } from '../server/supabase.mjs';
 import { createRadarServer } from '../server/main.mjs';
-import { RadarStore } from '../server/store.mjs';
+import { RadarStore, topicId } from '../server/store.mjs';
 
 const credentials = {SUPABASE_URL:'https://radar.example', SUPABASE_SECRET_KEY:'sb_secret_fixture'};
 const time = new Date().toISOString();
@@ -34,13 +34,13 @@ test('the live checkpoint preserves archived sightings, alias ties, and health a
   const dirs = {type:'directory',time:earlier,locations:[{id:'x-toronto',kind:'city'}]};
   const cycle = {type:'cycle',source:'google',time:earlier,completedAt:earlier,state:'ready'};
   const collecting = {type:'cycle',source:'google',time:later,state:'waiting'};
-  const snapshot = {through:100,
-    sightings:[
-      ['google','CA','#SnowStorm',earlier,3,1,{searchVolume:10},1,1],
-      ['google','CA','Snow Storm',earlier,2,1,{searchVolume:25},2,1],
-      ['google','CA','Archived only',earlier,2,2,{},2,2],
-      ['google','CA','Current',later,4,1,{url:'https://example.org/current'},4,1]
-    ],
+  const sightings = [
+    ['google','CA','#SnowStorm',earlier,3,1,{searchVolume:10},1,1],
+    ['google','CA','Snow Storm',earlier,2,1,{searchVolume:25},2,1],
+    ['google','CA','Archived only',earlier,2,2,{},2,2],
+    ['google','CA','Current',later,4,1,{url:'https://example.org/current'},4,1]
+  ];
+  const snapshot = {through:100, sightings:[],
     feeds:[[4,journal[3]],[5,journal[4]]],directories:[[6,dirs]],cycles:[[7,cycle],[8,collecting]]
   };
   const expected = new RadarStore(undefined,{trackRanks:false});
@@ -48,8 +48,17 @@ test('the live checkpoint preserves archived sightings, alias ties, and health a
   const tail = feed('2026-12-05T09:00:00Z',[]);
   const requests = [];
   const store = createSupabaseStore(reader, async (url, options) => {
-    requests.push([url.pathname.split('/').at(-1), JSON.parse(options.body)]);
-    return Response.json(requests.length === 1 ? snapshot : {through:111,cursors:[],rows:[[111,tail]]});
+    const rpc = url.pathname.split('/').at(-1);
+    const body = JSON.parse(options.body);
+    requests.push([rpc, body]);
+    if (rpc === 'read_trends_radar_live_snapshot') return Response.json(snapshot);
+    if (rpc === 'read_trends_radar_live_sightings') {
+      const page = body.p_after_seq === 0
+        ? {through:100, sightings:sightings.slice(0,2), next:[2,1]}
+        : {through:100, sightings:sightings.slice(2), next:null};
+      return Response.json(page);
+    }
+    return Response.json({through:111,cursors:[],rows:[[111,tail]]});
   }, {trackRanks:false,liveSnapshot:'live'});
   await Promise.all([store.load(),store.load()]);
   assert.deepEqual(store.report(),expected.report());
@@ -58,8 +67,103 @@ test('the live checkpoint preserves archived sightings, alias ties, and health a
   expected.apply(tail);
   await store.refresh(true);
   assert.deepEqual(store.report(),expected.report());
-  assert.deepEqual(requests,[['read_trends_radar_live_snapshot',{include_sightings:true}],
-    ['read_trends_radar_page',{after_seq:100,through_seq:null}]]);
+  assert.deepEqual(requests,[
+    ['read_trends_radar_live_snapshot',{include_sightings:false}],
+    ['read_trends_radar_live_sightings',{p_through:100,p_after_seq:0,p_after_pos:2147483647,p_until_seq:100}],
+    ['read_trends_radar_live_sightings',{p_through:100,p_after_seq:2,p_after_pos:1,p_until_seq:100}],
+    ['read_trends_radar_page',{after_seq:100,through_seq:null}]
+  ]);
+});
+
+test('live snapshot retries transient timeouts and catches up via delta after idle', async () => {
+  const earlier = '2026-12-05T06:00:00Z', later = '2026-12-05T07:00:00Z';
+  const calls = [];
+  let failNext = true;
+  const store = createSupabaseStore(reader, async (url, options) => {
+    const rpc = url.pathname.split('/').at(-1);
+    const body = JSON.parse(options.body);
+    calls.push([rpc, body]);
+    if (rpc === 'read_trends_radar_live_sightings' && failNext) {
+      failNext = false;
+      return Response.json({code:'57014'}, {status:500});
+    }
+    if (rpc === 'read_trends_radar_live_snapshot') {
+      return Response.json({through:10, directories:[], cycles:[],
+        feeds:[[10,{type:'feed',source:'google',locationId:'CA',time:earlier,rows:[{title:'Aurora'}]}]]});
+    }
+    if (rpc === 'read_trends_radar_live_sightings') {
+      return Response.json({through:10, next:null, sightings:[['google','CA','Aurora',earlier,10,1,{},10,1]]});
+    }
+    if (rpc === 'read_trends_radar_live_delta') {
+      return Response.json({through:12, unchanged:false, truncated:false, directories:[], cycles:[],
+        feeds:[[12,{type:'feed',source:'google',locationId:'CA',time:later,rows:[{title:'Aurora'},{title:'Comet'}]}]],
+        sightings:[['google','CA','Comet',later,12,2,{},12,2]]});
+    }
+    throw new Error('Unexpected RPC ' + rpc);
+  }, {trackRanks:false,liveSnapshot:'live'});
+  await store.load();
+  assert.equal(store.cursor, 10);
+  // Simulate > 5 min idle: refresh should use live delta rather than re-reading all sightings.
+  store.refreshedAt = Date.now() - 400_000;
+  await store.refresh(true);
+  assert.equal(store.cursor, 12);
+  assert.deepEqual(store.report().topics.map(t=>t.title), ['Aurora','Comet']);
+  assert.deepEqual(calls.map(([rpc])=>rpc), [
+    'read_trends_radar_live_snapshot',
+    'read_trends_radar_live_sightings',
+    'read_trends_radar_live_sightings',
+    'read_trends_radar_live_delta'
+  ]);
+});
+
+test('database-backed replay filters fold collisions, paginates cursors, and validates inputs', async () => {
+  const targetId = topicId('Northern Lights');
+  const calls = [];
+  let retryOnce = true;
+  const store = createSupabaseStore(reader, async (url, options) => {
+    const rpc = url.pathname.split('/').at(-1);
+    const body = JSON.parse(options.body);
+    calls.push([rpc, body]);
+    if (rpc === 'read_trends_radar_replay_titles') {
+      return Response.json(['Northern Lights', '#NorthernLights', 'NorthernLightsExtra']);
+    }
+    if (rpc === 'read_trends_radar_replay_page') {
+      if (retryOnce) {
+        retryOnce = false;
+        return Response.json({code:'57014'}, {status:500});
+      }
+      if (body.p_revision === 999) return Response.json({code:'22023'}, {status:400});
+      if (!body.p_after_source) {
+        return Response.json({
+          revision:50,
+          feeds:[{source:'google',locationId:'CA',snapshots:[{time,rank:1,total:10}]}],
+          next:['google','CA',time,40]
+        });
+      }
+      return Response.json({
+        revision:50,
+        feeds:[{source:'x',locationId:'x-ca',snapshots:[{time,rank:2,total:20}]}],
+        next:null
+      });
+    }
+    throw new Error('Unexpected RPC ' + rpc);
+  }, {trackRanks:false, replayFromDatabase:true});
+
+  assert.deepEqual(await store.readReplayPage('not-a-live-id', new Set(['CA'])), {notFound:true});
+  assert.deepEqual(await store.readReplayPage(targetId, new Set(['CA']), 'bad-cursor'), {invalidCursor:true});
+
+  const p1 = await store.readReplayPage(targetId, new Set(['CA']), null);
+  assert.equal(p1.topicId, targetId);
+  assert.equal(p1.feeds.length, 1);
+  assert.ok(p1.nextCursor?.startsWith('db:'));
+  assert.deepEqual(calls[1][1].p_titles, ['Northern Lights', '#NorthernLights']);
+
+  const p2 = await store.readReplayPage(targetId, new Set(['CA']), p1.nextCursor);
+  assert.equal(p2.nextCursor, null);
+  assert.equal(p2.feeds[0].locationId, 'x-ca');
+
+  const futureCursor = 'db:' + Buffer.from(JSON.stringify([999,'google','CA',time,40])).toString('base64url');
+  assert.deepEqual(await store.readReplayPage(targetId, new Set(['CA']), futureCursor), {invalidCursor:true});
 });
 
 test('scoped cloud reader can only call the paginated read RPC, even if another key is present', async () => {

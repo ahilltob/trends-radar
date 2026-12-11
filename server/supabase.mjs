@@ -1,5 +1,5 @@
 import { setTimeout as sleep } from 'node:timers/promises';
-import { RadarStore, rankedEntry, topicId } from './store.mjs';
+import { RadarStore, decodeTopicId, rankedEntry, titleFold, topicId } from './store.mjs';
 
 function networkError() {
   return Object.assign(new Error('The Supabase journal could not be reached.'), {code:'NETWORK', retryable:true});
@@ -65,9 +65,9 @@ export function createSupabaseStore(env, fetchImpl = fetch, options = {}) {
     }
     if (!response.ok) {
       let code;
-      if (response.status === 500) {
+      if (response.status === 500 || response.status === 400) {
         const details = await response.json().catch(() => null);
-        if (details?.code === '57014') code = '57014'; // Postgres canceled the statement.
+        if (details?.code === '57014' || details?.code === '22023') code = details.code;
       } else {
         await response.body?.cancel();
       }
@@ -80,6 +80,42 @@ export function createSupabaseStore(env, fetchImpl = fetch, options = {}) {
   return new SupabaseStore(request, readOnly, options);
 }
 
+function parseReplayCursor(cursor) {
+  if (cursor === null || cursor === undefined) return null;
+  if (typeof cursor !== 'string' || !cursor.startsWith('db:') || cursor.length > 2048) return false;
+  const encoded = cursor.slice(3);
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return false;
+  let parts;
+  try { parts = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8')); }
+  catch { return false; }
+  if (!Array.isArray(parts) || parts.length !== 5) return false;
+  const [revision, source, location, observed, seq] = parts;
+  if (!Number.isSafeInteger(revision) || revision < 0 ||
+      !['google', 'x'].includes(source) ||
+      typeof location !== 'string' || !location ||
+      typeof observed !== 'string' || !observed ||
+      !Number.isSafeInteger(seq) || seq <= 0 || seq > revision) return false;
+  return { revision, source, location, observed, seq };
+}
+
+function applySightings(target, sightings, firstOrder, fallbackRevision = null) {
+  for (const [source, locationId, rawTitle, time, seq, rank, row, discSeq] of sightings) {
+    const title = rawTitle.trim();
+    if (!title) continue;
+    const id = topicId(title);
+    if (!target.topics.has(id)) target.topics.set(id, {id, title});
+    const key = JSON.stringify([source, locationId, id]);
+    const previous = target.firstObservations.get(key);
+    const order = firstOrder.get(key);
+    if (previous && (previous.time < time || (previous.time === time &&
+        (order != null ? (order < seq || (order === seq && previous.rank <= rank)) : previous.rank <= rank)))) continue;
+    target.firstObservations.set(key, {...rankedEntry(id, title, rank, row), source, locationId, time});
+    const updatedSeq = fallbackRevision ?? Math.max(seq, Number.isSafeInteger(discSeq) ? discSeq : seq);
+    target.firstObservationRevision.set(key, updatedSeq);
+    firstOrder.set(key, seq);
+  }
+}
+
 // Reuse RadarStore's replay and feed-status reducer. This store persists only
 // in Postgres. Multiple requests share a tail read and resume from its cursor.
 class SupabaseStore extends RadarStore {
@@ -88,10 +124,12 @@ class SupabaseStore extends RadarStore {
     this.request = request;
     this.readOnly = readOnly;
     this.liveSnapshot = readOnly && options.liveSnapshot;
+    this.replayFromDatabase = readOnly && options.replayFromDatabase;
     this.externalScheduler = true;
     this.cursor = 0;
     this.refreshedAt = 0;
     this.pending = null;
+    this.firstOrder = new Map();
   }
   load() {
     return this.refresh(true);
@@ -105,7 +143,15 @@ class SupabaseStore extends RadarStore {
   async readTail() {
     if (this.readOnly) {
       // A new or long-suspended Live worker must not replay the entire archive.
-      if (this.liveSnapshot && (this.liveSnapshot === 'status' || Date.now() - this.refreshedAt > 300_000)) {
+      if (this.liveSnapshot === 'live') {
+        if (this.cursor === 0) {
+          await this.readLiveSnapshot();
+        } else if (Date.now() - this.refreshedAt > 300_000) {
+          if (!(await this.tryApplyLiveDelta(this.cursor))) await this.readLiveSnapshot();
+        } else {
+          await this.readPages();
+        }
+      } else if (this.liveSnapshot) {
         await this.readLiveSnapshot();
       } else {
         await this.readPages();
@@ -121,64 +167,195 @@ class SupabaseStore extends RadarStore {
       if (!rows.length) break;
       for (const row of rows) {
         if (!Number.isSafeInteger(row.seq) || row.seq <= this.cursor) throw new Error('Invalid Supabase journal sequence.');
-        this.apply(row.payload);
+        this.apply(row.payload, row.seq);
         this.cursor = row.seq;
       }
     }
     this.refreshedAt = Date.now();
   }
-  async readLiveSnapshot() {
-    const response = await this.request('rpc/read_trends_radar_live_snapshot', {
+  async rpc(name, body) {
+    const response = await this.request('rpc/' + name, {
       method:'POST', headers:{'Content-Type':'application/json'},
-      body:JSON.stringify({include_sightings:this.liveSnapshot === 'live'})
+      body:JSON.stringify(body)
     });
-    const {through, sightings, feeds, cycles, directories} = await response.json();
+    return response.json().catch(error => {
+      if (error instanceof SyntaxError) throw new Error('Invalid Supabase journal response.');
+      throw networkError();
+    });
+  }
+  async rpcWithRetry(name, body, retryDelays = [150, 400]) {
+    for (;;) {
+      try {
+        return await this.rpc(name, body);
+      } catch (error) {
+        if (!error.retryable || !retryDelays.length) throw error;
+        await sleep(retryDelays.shift());
+      }
+    }
+  }
+  async readLiveSightings(through, retryDelays = [150, 400]) {
+    if (through <= 0) return [];
+    // Bound each query and parallelize only a few ranges. Discovery order
+    // determines the display title for aliases of the same story.
+    const parts = through <= 2000 ? 1 : 4;
+    const width = Math.ceil(through / parts);
+    const ranges = [];
+    for (let start = 0; start < through; start += width) {
+      ranges.push(this.readLiveSightingRange(through, start, Math.min(start + width, through), retryDelays));
+    }
+    const results = await Promise.allSettled(ranges);
+    const sightings = [];
+    for (const range of results) {
+      if (range.status === 'rejected') throw range.reason;
+      for (const sighting of range.value) sightings.push(sighting);
+    }
+    return sightings;
+  }
+  async readLiveSightingRange(through, start, end, retryDelays = [150, 400]) {
+    let afterSeq = start;
+    let afterPos = 2_147_483_647;
+    const sightings = [];
+    for (;;) {
+      const page = await this.rpcWithRetry('read_trends_radar_live_sightings', {
+        p_through:through, p_after_seq:afterSeq, p_after_pos:afterPos, p_until_seq:end
+      }, retryDelays);
+      if (page.through !== through || !Array.isArray(page.sightings)) throw new Error('Invalid saved sightings page.');
+      for (const row of page.sightings) sightings.push(row);
+      if (page.next === null) return sightings;
+      if (!Array.isArray(page.next) || page.next.length !== 2) throw new Error('Invalid saved sightings cursor.');
+      const [seq, pos] = page.next;
+      if (!Number.isSafeInteger(seq) || !Number.isInteger(pos) || pos < 1 || seq > end ||
+          seq < afterSeq || (seq === afterSeq && pos <= afterPos) ||
+          !page.sightings.length) throw new Error('Invalid saved sightings cursor.');
+      afterSeq = seq;
+      afterPos = pos;
+    }
+  }
+  async readLiveSnapshot() {
+    const retryDelays = [150, 400];
+    const {through, feeds, cycles, directories} = await this.rpcWithRetry('read_trends_radar_live_snapshot', {
+      include_sightings:false
+    }, retryDelays);
     if (!Number.isSafeInteger(through) || through < this.cursor ||
-        ![sightings, feeds, cycles, directories].every(Array.isArray)) {
+        ![feeds, cycles, directories].every(Array.isArray)) {
       throw new Error('Invalid saved feed snapshot.');
     }
+    const sightings = this.liveSnapshot === 'live' ? await this.readLiveSightings(through, retryDelays) : [];
 
     // Keep the last complete snapshot available if a newer response is incomplete.
     const next = new RadarStore(undefined, {trackRanks:false});
     const firstOrder = new Map();
-    for (const [source, locationId, rawTitle, time, seq, rank, row] of sightings) {
-      const title = rawTitle.trim();
-      if (!title) continue;
-      const id = topicId(title);
-      if (!next.topics.has(id)) next.topics.set(id, {id, title});
-      const key = JSON.stringify([source, locationId, id]);
-      const previous = next.firstObservations.get(key);
-      const order = firstOrder.get(key);
-      if (previous && (previous.time < time || (previous.time === time &&
-          (order < seq || (order === seq && previous.rank <= rank))))) continue;
-      next.firstObservations.set(key, {...rankedEntry(id, title, rank, row), source, locationId, time});
-      firstOrder.set(key, seq);
-    }
+    applySightings(next, sightings, firstOrder);
     for (const group of [directories, cycles, feeds]) {
-      for (const [, event] of group) next.apply(event);
+      for (const [seq, event] of group) next.apply(event, seq);
     }
     Object.assign(this, next);
+    this.firstOrder = firstOrder;
     this.cursor = through;
+  }
+  async tryApplyLiveDelta(afterSeq) {
+    let delta;
+    try {
+      delta = await this.rpcWithRetry('read_trends_radar_live_delta', { p_after_seq: afterSeq });
+    } catch (error) {
+      if (error.status === 404 || error.code === '22023') return false;
+      throw error;
+    }
+    if (!Number.isSafeInteger(delta?.through) || delta.through < afterSeq) {
+      throw new Error('Invalid saved live delta.');
+    }
+    if (delta.unchanged) return true;
+    if (delta.truncated) return false;
+    if (![delta.feeds, delta.cycles, delta.directories, delta.sightings].every(Array.isArray)) {
+      throw new Error('Invalid saved live delta.');
+    }
+    const heads = new RadarStore(undefined, {trackRanks:false});
+    for (const group of [delta.directories, delta.cycles, delta.feeds]) {
+      for (const [seq, event] of group) heads.apply(event, seq);
+    }
+    applySightings(this, delta.sightings, this.firstOrder, delta.through);
+    this.health = heads.health;
+    this.latestByLocation = heads.latestByLocation;
+    this.cycles = heads.cycles;
+    this.xLocations = heads.xLocations;
+    this.currentXLocations = heads.currentXLocations;
+    this.directoryCheckedAt = heads.directoryCheckedAt;
+    this.directoryComplete = heads.directoryComplete;
+    this.directoryMethod = heads.directoryMethod;
+    this.directoryIncludesCountries = heads.directoryIncludesCountries;
+    this.cursor = delta.through;
+    return true;
+  }
+  async readLiveDelta(sinceSeq) {
+    let delta;
+    try {
+      delta = await this.rpcWithRetry('read_trends_radar_live_delta', { p_after_seq: sinceSeq });
+    } catch (error) {
+      if (error.status === 404 || error.code === '22023') return null;
+      throw error;
+    }
+    if (!Number.isSafeInteger(delta?.through) || delta.through < sinceSeq) {
+      throw new Error('Invalid saved live delta.');
+    }
+    if (delta.unchanged) return { unchanged: true, through: delta.through };
+    if (delta.truncated) return null;
+    if (![delta.feeds, delta.cycles, delta.directories, delta.sightings].every(Array.isArray)) {
+      throw new Error('Invalid saved live delta.');
+    }
+    const store = new RadarStore(undefined, {trackRanks:false});
+    for (const group of [delta.directories, delta.cycles, delta.feeds]) {
+      for (const [seq, event] of group) store.apply(event, seq);
+    }
+    store.firstObservations.clear();
+    store.firstObservationRevision.clear();
+    store.topics.clear();
+    applySightings(store, delta.sightings, new Map(), delta.through);
+    return { unchanged: false, through: delta.through, store };
+  }
+  async readReplayPage(requestedTopicId, allowedGoogleIds, cursor = null, limit = 12_000) {
+    const canonical = decodeTopicId(requestedTopicId);
+    if (!canonical) return { notFound: true };
+    const parsed = parseReplayCursor(cursor);
+    if (parsed === false) return { invalidCursor: true };
+    const fold = titleFold(canonical);
+    if (!fold) return { notFound: true };
+    const retryDelays = [150, 400];
+    const candidates = await this.rpcWithRetry('read_trends_radar_replay_titles', { p_fold: fold }, retryDelays);
+    if (!Array.isArray(candidates)) throw new Error('Invalid replay title response.');
+    const titles = [...new Set(candidates.filter(title => typeof title === 'string' && topicId(title) === requestedTopicId))]
+      .slice(0, 1024);
+    if (!titles.length) return { notFound: true };
+    let page;
+    try {
+      page = await this.rpcWithRetry('read_trends_radar_replay_page', {
+        p_titles: titles,
+        p_google_locations: Array.from(allowedGoogleIds),
+        p_revision: parsed?.revision ?? null,
+        p_after_source: parsed?.source ?? null,
+        p_after_location: parsed?.location ?? null,
+        p_after_time: parsed?.observed ?? null,
+        p_after_seq: parsed?.seq ?? null,
+        p_limit: limit
+      }, retryDelays);
+    } catch (error) {
+      if (error.code === '22023') return { invalidCursor: true };
+      throw error;
+    }
+    if (!Number.isSafeInteger(page?.revision) || !Array.isArray(page?.feeds)) {
+      throw new Error('Invalid replay page response.');
+    }
+    let nextCursor = null;
+    if (page.next != null) {
+      if (!Array.isArray(page.next) || page.next.length !== 4) throw new Error('Invalid replay page cursor.');
+      nextCursor = 'db:' + Buffer.from(JSON.stringify([page.revision, ...page.next])).toString('base64url');
+    }
+    return { topicId: requestedTopicId, feeds: page.feeds, nextCursor };
   }
   async readPages() {
     // Share one retry budget across the entire read, including its first page.
     const retryDelays = [150, 400];
     const fetchPage = async (after, through) => {
-      for (;;) {
-        try {
-          const response = await this.request('rpc/read_trends_radar_page', {
-            method:'POST', headers:{'Content-Type':'application/json'},
-            body:JSON.stringify({after_seq:after, through_seq:through})
-          });
-          return await response.json().catch(error => {
-            if (error instanceof SyntaxError) throw new Error('Invalid Supabase journal response.');
-            throw networkError();
-          });
-        } catch (error) {
-          if (!error.retryable || !retryDelays.length) throw error;
-          await sleep(retryDelays.shift());
-        }
-      }
+      return this.rpcWithRetry('read_trends_radar_page', { after_seq: after, through_seq: through }, retryDelays);
     };
     const first = await fetchPage(this.cursor, null);
     const { through, cursors } = first;
@@ -203,7 +380,7 @@ class SupabaseStore extends RadarStore {
       }
       if (last !== end) throw new Error('Incomplete Supabase journal page.');
       for (const [seq, payload] of page.rows) {
-        this.apply(payload);
+        this.apply(payload, seq);
         this.cursor = seq;
       }
     };

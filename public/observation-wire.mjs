@@ -47,3 +47,38 @@ export function unpackLiveReport(report) {
   }));
   return { ...rest, observations };
 }
+
+export function mergeLiveDelta(previous, rawDelta) {
+  if (!rawDelta?.delta) return unpackLiveReport(rawDelta);
+  if (!previous || previous.currentOnly || rawDelta.baseRevision !== previous.revision) return null;
+  const { delta: _delta, baseRevision: _base, currentOnly: _current, ...rest } = unpackLiveReport(rawDelta);
+  const incoming = rest.observations || [];
+  let topics = previous.topics || [];
+  let observations = previous.observations || [];
+  if (incoming.length) {
+    const topicMap = new Map(topics.map(topic => [topic.id, topic]));
+    let topicsChanged = false;
+    for (const topic of rest.topics || []) {
+      if (!topicMap.has(topic.id)) {
+        topicMap.set(topic.id, topic);
+        topicsChanged = true;
+      }
+    }
+    if (topicsChanged) topics = Array.from(topicMap.values());
+    const obsMap = new Map();
+    for (const row of observations) {
+      obsMap.set(row.source + '\0' + row.locationId + '\0' + row.topicId, row);
+    }
+    let obsChanged = false;
+    for (const row of incoming) {
+      const key = row.source + '\0' + row.locationId + '\0' + row.topicId;
+      const existing = obsMap.get(key);
+      if (!existing || row.time < existing.time) {
+        obsMap.set(key, row);
+        obsChanged = true;
+      }
+    }
+    if (obsChanged) observations = Array.from(obsMap.values()).sort((a, b) => a.time.localeCompare(b.time));
+  }
+  return { ...previous, ...rest, topics, observations };
+}

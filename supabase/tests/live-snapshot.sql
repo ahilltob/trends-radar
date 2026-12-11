@@ -54,6 +54,11 @@ begin
   exception when insufficient_privilege then null;
   end;
   begin
+    perform public.read_trends_radar_live_sightings(base+14);
+    raise exception 'Anonymous reader could access live sightings without credentials';
+  exception when insufficient_privilege then null;
+  end;
+  begin
     perform seq from radar_internal.live_heads limit 1;
     raise exception 'Anonymous reader could read the private snapshot tables';
   exception when insufficient_privilege then null;
@@ -77,5 +82,58 @@ begin
   select array_agg((v->>0)::bigint-base order by n) into heads
     from jsonb_array_elements(snap->'cycles') with ordinality as t(v,n) where (v->>0)::bigint>base;
   if heads is distinct from array[13,14]::bigint[] then raise exception 'Lost completed cycle'; end if;
+end $test$;
+
+reset role;
+-- Exercise a page boundary inside one journal row and a newer revision that
+-- changes an earlier page while the reader is still using the old checkpoint.
+insert into public.trends_radar_events(seq,event_key,payload) overriding system value
+select current_setting('radar.test_live_base')::bigint+15, 'live-seed-test-15',
+  jsonb_build_object('type','feed','source','google','locationId','__live-test','time','2026-01-01T12:00Z',
+    'rows',jsonb_agg(jsonb_build_object('title','Row '||n) order by n))
+from generate_series(1,2050) n;
+insert into public.trends_radar_events(seq,event_key,payload) overriding system value
+select current_setting('radar.test_live_base')::bigint+16, 'live-seed-test-16',
+  '{"type":"feed","source":"google","locationId":"__live-test","time":"2026-01-01T11:30Z", "rows":[{"title":"A","url":"backfill-one"},{"title":"New discovery"}]}'::jsonb;
+insert into public.trends_radar_events(seq,event_key,payload) overriding system value
+select current_setting('radar.test_live_base')::bigint+17, 'live-seed-test-17',
+  '{"type":"feed","source":"google","locationId":"__live-test","time":"2026-01-01T11:00Z", "rows":[{"title":"A","url":"backfill-two"}]}'::jsonb;
+
+set local role anon;
+do $test$
+declare
+  base bigint := current_setting('radar.test_live_base')::bigint;
+  first_page jsonb;
+  second_page jsonb;
+  first_range jsonb;
+  intermediate_range jsonb;
+  current_range jsonb;
+begin
+  begin
+    perform public.read_trends_radar_live_sightings(base+14,base+15);
+    raise exception 'Invalid sightings cursor was accepted';
+  exception when invalid_parameter_value then null;
+  end;
+  first_page:=public.read_trends_radar_live_sightings(base+15,base+14,2147483647);
+  if (first_page->>'through')::bigint <> base+15 or jsonb_array_length(first_page->'sightings') <> 2048 or
+      first_page->'next' is distinct from jsonb_build_array(base+15,2048) or
+      first_page#>>'{sightings,2047,2}' is distinct from 'Row 2048' then
+    raise exception 'Incorrect first page or cursor at a shared sequence';
+  end if;
+  second_page:=public.read_trends_radar_live_sightings(base+15,base+15,2048);
+  if jsonb_array_length(second_page->'sightings') <> 2 or second_page->'next' is distinct from 'null'::jsonb or
+      second_page#>>'{sightings,0,2}' is distinct from 'Row 2049' or
+      second_page#>>'{sightings,1,2}' is distinct from 'Row 2050' then
+    raise exception 'Continuation skipped a row, duplicated a row, or included a new discovery';
+  end if;
+  first_range:=public.read_trends_radar_live_sightings(base+15,base,2147483647,base+14);
+  intermediate_range:=public.read_trends_radar_live_sightings(base+16,base,2147483647,base+14);
+  current_range:=public.read_trends_radar_live_sightings(base+17,base,2147483647,base+14);
+  if jsonb_array_length(first_range->'sightings') <> 3 or first_range->'next' is distinct from 'null'::jsonb or
+      first_range#>>'{sightings,0,6,url}' is distinct from 'oldest-copy' or
+      intermediate_range#>>'{sightings,0,6,url}' is distinct from 'backfill-one' or
+      current_range#>>'{sightings,0,6,url}' is distinct from 'backfill-two' then
+    raise exception 'Invalid range boundary or earliest observation at a reader checkpoint';
+  end if;
 end $test$;
 rollback;

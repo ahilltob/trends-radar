@@ -17,6 +17,22 @@ export function topicId(title) {
   return 'live-' + Buffer.from(canonical).toString('base64url');
 }
 
+export function titleFold(title) {
+  return title.normalize('NFKC').trim()
+    .replace(/^#/, '')
+    .replace(/[’‘]/gu, "'")
+    .replace(/[\s_]+/gu, '')
+    .toLowerCase();
+}
+
+export function decodeTopicId(id) {
+  if (typeof id !== 'string' || !id.startsWith('live-') || id.length <= 5 || id.length > 1024) return null;
+  const encoded = id.slice(5);
+  if (!/^[A-Za-z0-9_-]+$/.test(encoded)) return null;
+  const canonical = Buffer.from(encoded, 'base64url').toString('utf8');
+  return canonical && topicId(canonical) === id ? canonical : null;
+}
+
 export function rankedEntry(id, title, rank, row) {
   const entry = {topicId:id, title, rank};
   if (row.searchVolume != null) entry.searchVolume = row.searchVolume;
@@ -30,6 +46,7 @@ export class RadarStore {
     this.directory = directory;
     this.rankHistory = trackRanks ? new RankHistory(trackGoogleContext) : null;
     this.firstObservations = new Map();
+    this.firstObservationRevision = new Map();
     this.latestByLocation = { google: new Map(), x: new Map() };
     this.topics = new Map();
     this.xSearchTitles = new Map();
@@ -81,9 +98,10 @@ export class RadarStore {
     return write;
   }
 
-  apply(event) {
+  apply(event, seq = null) {
     const { source, time, locationId } = event;
     this.eventsApplied++;
+    const revision = seq ?? this.eventsApplied;
     if (event.type === 'x-posts') {
       if (typeof event.cacheKey === 'string' && Array.isArray(event.posts)) {
         this.savedXPosts.set(event.cacheKey, {posts:event.posts, fetchedAt:time});
@@ -141,6 +159,7 @@ export class RadarStore {
       const first = this.firstObservations.get(key);
       if (!first || time < first.time) {
         this.firstObservations.set(key, { ...entry, source, locationId, time });
+        this.firstObservationRevision.set(key, revision);
       }
     }
 
@@ -151,12 +170,16 @@ export class RadarStore {
     }
   }
 
-  report(googleIds) {
+  report(googleIds, { since } = {}) {
     // The journal remains the record of every poll. Limit the current product view
     // to feeds in its configured catalog, including history loaded from older runs.
     const inScope = row => !googleIds || row.source !== 'google' || googleIds.has(row.locationId);
-    const observations = Array.from(this.firstObservations.values()).filter(inScope)
-      .sort((a, b) => a.time.localeCompare(b.time));
+    const observations = since == null
+      ? Array.from(this.firstObservations.values()).filter(inScope)
+      : Array.from(this.firstObservations.entries())
+          .filter(([key, row]) => inScope(row) && (this.firstObservationRevision.get(key) ?? 0) > since)
+          .map(([, row]) => row);
+    observations.sort((a, b) => a.time.localeCompare(b.time));
     const topicIds = new Set(observations.map(row => row.topicId));
     return {
       topics: Array.from(this.topics.values()).filter(topic => topicIds.has(topic.id)),

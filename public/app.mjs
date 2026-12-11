@@ -7,7 +7,7 @@ import { indexRankHistory, loadRankHistory, rankAt } from './rank-history.mjs';
 import { stepMs, timelineBars, replayStops, nextReplayTime, latestReplayTime, topicReplayWindow } from './timeline.mjs';
 import { indexReport, firstReplaySighting } from './replay-index.mjs';
 import { relatedGoogleTopics } from './related-google.mjs';
-import { unpackLiveReport } from './observation-wire.mjs';
+import { mergeLiveDelta, unpackLiveReport } from './observation-wire.mjs';
 import { mountNews, headlineExpiry } from './news.mjs';
 import { mountAsk } from './ask-ui.mjs';
 import { mountFeedNotice } from './feed-notice.mjs';
@@ -55,6 +55,8 @@ let pinnedHeadline = null, pinExpires = Infinity;
 let feedStart = state.start, feedEnd = state.end;
 let replayScope = {};
 let collectedMapLoad = false;
+let userScrubbed = false;
+let pendingReplay = null;
 function pinHeadline(article) {
   pinnedHeadline = article;
   pinExpires = article ? headlineExpiry(article) : Infinity;
@@ -66,6 +68,7 @@ function pinHeadline(article) {
   return range;
 }
 function openTopicWindow(topicId, article=null) {
+  userScrubbed = false;
   state.topicId = topicId;
   replayScope = {source:state.source, country:state.country, kinds:levelKinds[state.level]};
   state.now = pinHeadline(article).cursor;
@@ -153,22 +156,45 @@ function readApi(path, signal) {
   const timeout = AbortSignal.timeout(18_000);
   return fetch(path,{cache:'no-store',signal:signal ? AbortSignal.any([signal,timeout]) : timeout}).then(readJson);
 }
-let savedReport = null, reportRequest = null;
-async function readLiveReport() {
-  if (reportRequest) return reportRequest;
-  reportRequest = (async () => {
-    const path = savedReport?.revision ? '/api/live?since='+encodeURIComponent(savedReport.revision) : '/api/live';
+let savedReport = null, currentReportRequest = null, fullReportRequest = null;
+async function readLiveReport({ full = false } = {}) {
+  const wantFull = full || Boolean(savedReport && !savedReport.currentOnly);
+  if (wantFull && fullReportRequest) return fullReportRequest;
+  if (!wantFull && currentReportRequest) return currentReportRequest;
+  const run = (async () => {
+    const params = new URLSearchParams();
+    if (!wantFull) {
+      params.set('current', '1');
+      if (savedReport?.revision) params.set('since', savedReport.revision);
+    } else if (savedReport && !savedReport.currentOnly && savedReport.revision) {
+      params.set('since', savedReport.revision);
+      params.set('delta', '1');
+    }
+    const qs = params.toString();
+    const path = qs ? '/api/live?' + qs : '/api/live';
     const response = await fetch(path, {headers:{'X-Radar-Format':'compact'}, cache:'no-store', signal:AbortSignal.timeout(30_000)});
-    const data = unpackLiveReport(await readJson(response));
-    if (data.unchanged && savedReport && data.revision === savedReport.revision) {
-      if (data.status) savedReport.status = data.status;
+    const raw = await readJson(response);
+    if (!wantFull && savedReport && !savedReport.currentOnly) return savedReport;
+    if (raw.unchanged && savedReport && raw.revision === savedReport.revision) {
+      if (raw.status) savedReport.status = raw.status;
       return savedReport;
     }
+    let data = raw.delta ? mergeLiveDelta(savedReport, raw) : unpackLiveReport(raw);
+    if (!data) {
+      const fullRes = await fetch('/api/live', {headers:{'X-Radar-Format':'compact'}, cache:'no-store', signal:AbortSignal.timeout(30_000)});
+      data = unpackLiveReport(await readJson(fullRes));
+    }
     if (![data.observations,data.topics,data.locations].every(Array.isArray)) throw new Error('Invalid live feed report.');
+    if (!wantFull && savedReport && !savedReport.currentOnly) return savedReport;
     savedReport = data;
     return savedReport;
   })();
-  try { return await reportRequest; } finally { reportRequest = null; }
+  if (wantFull) {
+    fullReportRequest = run;
+    try { return await run; } finally { fullReportRequest = null; }
+  }
+  currentReportRequest = run;
+  try { return await run; } finally { currentReportRequest = null; }
 }
 function selectHistory(force=false) {
   if (!state.topicId) { currentHistory = null; return; }
@@ -488,10 +514,18 @@ function setView(view) {
   if(view!=='replay')pause();
   state.view=view;
   render();
+  if (view !== 'live') ensureFullReport();
   window.scrollTo({top:0,behavior:'instant'});
 }
 function replayTopic(topicId, article=null, {source='both',country='all'}={}) {
-  if(!reportIndex.topics.has(topicId))return;
+  if(!reportIndex.topics.has(topicId)) {
+    if (needsFullArchive()) {
+      pendingReplay = {topicId, article, opts:{source, country}};
+      setView('replay');
+    }
+    return;
+  }
+  pendingReplay = null;
   pause();
   state.source=source;state.country=country;state.level='all';state.selectedId=null;
   openTopicWindow(topicId,article);
@@ -561,7 +595,7 @@ function allSightings(){
   modal('Sightings by '+formatTime(state.now),'<p>'+esc(topic.title)+' · '+sourceName()+' · '+esc(formatDate(state.now))+'</p><table class="modal-table"><thead><tr><th>Location</th><th>Source / feed</th><th>First seen in this feed (ET)</th></tr></thead><tbody>'+frame.map(r=>{const l=locationIndex.get(r.locationId); return '<tr><td>'+esc(l.name)+'</td><td>'+esc(sourceTitle[r.source])+' · '+esc(kindNames[l.kind])+'</td><td>'+esc(shortDate.format(new Date(r.time)))+' · '+esc(formatTime(r.time))+'</td></tr>';}).join('')+'</tbody></table>');
 }
 let lastIndexedReport, liveIndex;
-function applyLive(data,initial){
+function applyLive(data, initial, { upgrading = false } = {}){
   const firstBatch=!observations.length;
   if (data !== lastIndexedReport) { liveIndex=indexReport(data); lastIndexedReport=data; }
   useIndex(liveIndex);
@@ -575,8 +609,44 @@ function applyLive(data,initial){
   const topicChanged = !reportIndex.topics.has(state.topicId);
   if(topicChanged) state.topicId=data.topics[0]?.id || null;
   const range=pinHeadline(topicChanged ? null : pinnedHeadline);
-  if(initial || firstBatch || topicChanged) state.now=state.view==='replay' ? range.cursor : state.end;
+  if(initial || firstBatch || topicChanged || (upgrading && !state.playing && !userScrubbed)) {
+    state.now=state.view==='replay' ? range.cursor : state.end;
+  }
   state.data=data;
+}
+function needsFullArchive() {
+  return !offlineFile && !isSample() && state.data !== emptyCollectedReport && Boolean(state.data.currentOnly);
+}
+async function ensureFullReport() {
+  if (!needsFullArchive()) return;
+  const version = modeVersion;
+  collectedMapLoad = true;
+  updateMapLoading();
+  try {
+    const data = await readLiveReport({ full: true });
+    if (version !== modeVersion) return;
+    feedNotice.show();
+    const upgrading = Boolean(state.data.currentOnly) && !data.currentOnly;
+    applyLive(data, false, { upgrading });
+    collectedMapLoad = false;
+    if (pendingReplay && reportIndex.topics.has(pendingReplay.topicId)) {
+      const next = pendingReplay;
+      pendingReplay = null;
+      replayTopic(next.topicId, next.article, next.opts);
+    } else {
+      pendingReplay = null;
+      render();
+    }
+  } catch (error) {
+    if (version === modeVersion) feedNotice.failed(error, state.data.mode, () => ensureFullReport());
+  } finally {
+    if (version === modeVersion) {
+      const wasLoading = collectedMapLoad;
+      collectedMapLoad = false;
+      if (wasLoading && state.view === 'replay') renderFrame();
+      else updateMapLoading();
+    }
+  }
 }
 function selectDataset(data) {
   pause();
@@ -602,10 +672,14 @@ function watchCollector(version){
     if (refreshing) return;
     refreshing=true;
     try {
-      const latest=await readLiveReport();if(version!==modeVersion)return;
+      const wantFull = state.view !== 'live' || Boolean(savedReport && !savedReport.currentOnly);
+      const latest=await readLiveReport({ full: wantFull });if(version!==modeVersion)return;
       feedNotice.show();
-      if (latest !== state.data) { applyLive(latest,false);render(); }
-      else {
+      if (latest !== state.data) {
+        const upgrading = Boolean(state.data.currentOnly) && !latest.currentOnly;
+        applyLive(latest,false,{ upgrading });
+        render();
+      } else {
         if(state.view==='live') liveController?.updateStatus();
         else updateNews();
         $('footer-status').textContent='Collected data · Saved feed snapshots';
@@ -621,6 +695,7 @@ async function setMode(mode){
   if(mode==='live' && !isSample() && (collectedMapLoad || state.data!==emptyCollectedReport))return;
   const version=++modeVersion;
   if(mode==='sample'){
+    pendingReplay=null;
     collectedMapLoad=false;clearInterval(liveRefresh);feedNotice.show();
     if(!isSample())selectDataset(SAMPLE);
     updateMapLoading();return;
@@ -631,11 +706,16 @@ async function setMode(mode){
   }
   try{
     feedNotice.show();
-    if(savedReport) { selectDataset(savedReport);watchCollector(version)();return; }
+    if(savedReport) {
+      selectDataset(savedReport);
+      if (state.view !== 'live' && savedReport.currentOnly) ensureFullReport();
+      watchCollector(version)();
+      return;
+    }
     collectedMapLoad=true;
     if(isSample())selectDataset(emptyCollectedReport);
     updateMapLoading();
-    const data=await readLiveReport();if(version!==modeVersion)return;
+    const data=await readLiveReport({ full: state.view !== 'live' });if(version!==modeVersion)return;
     applyLive(data,true);
     collectedMapLoad=false;
     render();
@@ -687,6 +767,7 @@ $('zoom-in').onclick=()=>zoomMap($('map'),1.4);$('zoom-out').onclick=()=>zoomMap
 $('play').onclick=()=>{if(state.playing){pause();return;}if(state.now>=state.end)state.now=state.start;state.playing=true;renderFrame();renderPlay();startClock();};
 $('speed').onclick=()=>{state.speed=state.speed===4?1:state.speed*2;$('speed').textContent=state.speed+'×';if(state.playing)startClock();};
 function seekReplay(time) {
+  userScrubbed = true;
   pause();
   state.now = Math.max(state.start, Math.min(state.end, Math.round(time)));
   renderFrame();

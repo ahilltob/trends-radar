@@ -1,6 +1,10 @@
 {
   "$schema": "https://openapi.vercel.sh/vercel.json",
   "framework": null,
-  "functions": {"api/ask.js": {"maxDuration": 120}},
+  "functions": {
+    "api/ask.js": {"maxDuration": 120},
+    "api/live.js": {"maxDuration": 30},
+    "api/replay.js": {"maxDuration": 30}
+  },
   "outputDirectory": "public"
 }
