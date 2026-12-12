@@ -245,3 +245,19 @@ footer { border-top: 1px solid #23363d; padding-top: 13px; }
 #related-google { margin: 4px 14px 8px; border-block: 1px solid var(--line); }
 #related-google h3 { margin: 10px 0 0; font-size: 13px; }
 #related-google .story-row { min-height: 44px; justify-content: space-between; gap: 6px; }
+
+.archive-notice {
+  display: flex; align-items: baseline; flex-wrap: wrap; gap: 8px 11px;
+  margin: -6px 0 18px; padding: 10px 14px;
+  background: #12242b; border: 1px solid #29454e; border-radius: 10px;
+  font-size: 13px; line-height: 1.45; color: #c7d9da;
+}
+.archive-notice p { margin: 0; flex: 1 1 280px; }
+.archive-pill {
+  flex: none; padding: 2px 8px; border-radius: 999px;
+  background: #183630; border: 1px solid #2d584c; color: var(--mint);
+  font-size: 11px; font-weight: 650; letter-spacing: .2px; white-space: nowrap;
+}
+@media (max-width: 550px) {
+  .archive-notice { margin: -4px 0 14px; padding: 9px 11px; font-size: 12px; }
+}

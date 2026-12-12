@@ -77,7 +77,7 @@ function textField(value, max, required = false) {
   return value.trim();
 }
 
-async function parseBody(request, readerToken) {
+async function parseBody(request, readerToken, env) {
   const wireLimit = maxBytes + maxResearchTokenChars;
   if (Number(request.headers?.['content-length']) > wireLimit) throw bad('Question is too large.', 413);
   let body = request.body;
@@ -106,6 +106,11 @@ async function parseBody(request, readerToken) {
   const map = body.context ?? {};
   if (!['live', 'replay'].includes(map.mode) || !['google', 'x', 'both'].includes(map.source)) throw bad('Unknown map selection.');
   let asOf = new Date().toISOString();
+  const archiveEnd = env?.RADAR_DEMO_ARCHIVE?.trim().toLowerCase() === 'true'
+    ? Date.parse(env.RADAR_DEMO_ARCHIVE_END || '') : NaN;
+  if (Number.isFinite(archiveEnd)) {
+    asOf = new Date(Math.min(Date.parse(asOf), archiveEnd)).toISOString();
+  }
   if (map.mode === 'replay') {
     if (typeof map.asOf !== 'string' || !/T.*(?:Z|[+-]\d\d:\d\d)$/i.test(map.asOf) || !Number.isFinite(Date.parse(map.asOf))) throw bad('Select a valid replay time.');
     asOf = new Date(Math.min(Date.parse(asOf), Date.parse(map.asOf))).toISOString();
@@ -148,8 +153,9 @@ export async function sendAsk(request, response, {
   if (site === 'cross-site' || (origin && origin !== 'http://'+host && origin !== 'https://'+host)) {
     return reply(403, {error:'Open Ask from the Trends Radar map.'});
   }
+  const archiveMode = env?.RADAR_DEMO_ARCHIVE?.trim().toLowerCase() === 'true';
   let input;
-  try { input = await parseBody(request, env.RADAR_READ_TOKEN); }
+  try { input = await parseBody(request, env.RADAR_READ_TOKEN, env); }
   catch (error) { return reply(error.status || 400, {error:error.message}); }
   try {
     const overview = asksForPostOverview(input.question);
@@ -158,7 +164,7 @@ export async function sendAsk(request, response, {
     // Resolve the ranking and check for a saved regional batch without spending
     // on posts. The researcher starts with X News after the allowance is reserved.
     let postSample = !xDetail && isXPostQuestion(input)
-      ? await loadAskPostSample({...input,savedOnly:input.savedOnly || overview},readXPosts) : null;
+      ? await loadAskPostSample({...input,savedOnly:input.savedOnly || overview || archiveMode},readXPosts) : null;
     const researchXWhy = Boolean(postSample && overview);
     const records = createAskRecords({store, readNews, googleLocations});
     const lookup = args => records(args, input.context);
@@ -197,7 +203,7 @@ export async function sendAsk(request, response, {
       try {
         let regionalRead;
         const loadRegionalPosts = ({signal} = {}) => {
-          if (signal?.aborted || postSample.fetchedAt) return Promise.resolve(postSample);
+          if (signal?.aborted || postSample.fetchedAt || archiveMode) return Promise.resolve(postSample);
           const snapshot = {...input.context,observedAt:postSample.observation.observedAt};
           regionalRead ??= loadAskPostSample({...input,context:snapshot},readXPosts,signal).then(sample=>{
             if (sample.observation?.observedAt === postSample.observation?.observedAt &&

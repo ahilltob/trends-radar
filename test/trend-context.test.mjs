@@ -80,3 +80,9 @@ test('offline fictional posts respect city, subdivision, country and time', () =
   assert.deepEqual(select('US-NY'),[]);
   assert.deepEqual(select('CA-ON','2026-12-01T14:00:00Z'),[]);
 });
+
+test('savedOnly flag passes savedOnly=1 on X post requests for frozen archives', () => {
+  const ctx = trendContext({mode:'live', source:'x', topic, place, asOf:later, savedOnly:true});
+  assert.equal(ctx.savedOnly, true);
+  assert.deepEqual(params(ctx), {topic:topic.id, placeId:'CA', savedOnly:'1'});
+});

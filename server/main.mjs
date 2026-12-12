@@ -89,6 +89,7 @@ export async function createRadarServer({
   });
   const xOptIn = enabledFlag(env.X_PAID_COLLECTION_ENABLED);
   const xHasKey = Boolean(env.X_BEARER_TOKEN?.trim());
+  const archiveMode = enabledFlag(env.RADAR_DEMO_ARCHIVE);
   const enabled = { google: googleOn, x: xOptIn && xHasKey };
   const locationsGoogle = googleLocations.map(location => ({ ...location, source: 'google' }));
   const allowedGoogleIds = new Set(locationsGoogle.map(location => location.id));
@@ -129,10 +130,10 @@ export async function createRadarServer({
     let active = enabled[source];
     if (store.externalScheduler) {
       const lastAttempt = Date.parse(previous?.time || lastSuccessAt);
-      active = Number.isFinite(lastAttempt) && Date.now() - lastAttempt < 2 * minutes[source] * 60_000;
-      if (!active) state = Number.isFinite(lastAttempt) ? 'stale' : 'waiting';
+      active = !archiveMode && Number.isFinite(lastAttempt) && Date.now() - lastAttempt < 2 * minutes[source] * 60_000;
+      if (!active) state = Number.isFinite(lastAttempt) ? (archiveMode ? 'archived' : 'stale') : 'waiting';
     } else if (!active) {
-      state = source === 'x' && xOptIn && !xHasKey ? 'needs-key' : 'off';
+      state = archiveMode && lastSuccessAt ? 'archived' : source === 'x' && xOptIn && !xHasKey ? 'needs-key' : 'off';
     }
     if (sourceStore === store && storageErrors[source]) state = 'error';
     return {
@@ -157,8 +158,30 @@ export async function createRadarServer({
     };
   }
 
+  function archiveMetadata(sourceStore = store) {
+    if (!archiveMode) return null;
+    const latestCapture = [...sourceStore.latestByLocation.google.values(), ...sourceStore.latestByLocation.x.values()]
+      .reduce((latest, feed) => feed.time && (!latest || feed.time > latest) ? feed.time : latest, null);
+    const start = env.RADAR_DEMO_ARCHIVE_START?.trim() || null;
+    const end = env.RADAR_DEMO_ARCHIVE_END?.trim() || latestCapture || null;
+    const startDay = env.RADAR_DEMO_ARCHIVE_START_DAY?.trim() || null;
+    const endDay = env.RADAR_DEMO_ARCHIVE_END_DAY?.trim() || null;
+    const defaultNewsDay = env.RADAR_DEMO_ARCHIVE_NEWS_DAY?.trim() || endDay || null;
+    const label = env.RADAR_DEMO_ARCHIVE_LABEL?.trim() || 'Dec 5–12, 2026';
+    return {
+      frozen: true,
+      label,
+      ...(start ? { start } : {}),
+      ...(end ? { end } : {}),
+      ...(startDay ? { startDay } : {}),
+      ...(endDay ? { endDay } : {}),
+      ...(defaultNewsDay ? { defaultNewsDay } : {})
+    };
+  }
+
   function status(sourceStore = store) {
-    return { google: sourceStatus('google', sourceStore), x: sourceStatus('x', sourceStore) };
+    const archive = archiveMetadata(sourceStore);
+    return { google: sourceStatus('google', sourceStore), x: sourceStatus('x', sourceStore), ...(archive ? { archive } : {}) };
   }
 
   function locationsFor(sourceStore = store) {
@@ -356,12 +379,15 @@ export async function createRadarServer({
         try { delta = await store.readLiveDelta(sinceSeq); }
         catch (error) { return json(response, 503, {error:cleanError(error)}); }
         if (delta?.unchanged) {
-          return json(response, 200, { unchanged: true, revision: String(delta.through) });
+          const archive = archiveMetadata(store);
+          return json(response, 200, { unchanged: true, revision: String(delta.through), ...(archive ? { archive } : {}) });
         }
         if (delta) {
           const report = delta.store.report(allowedGoogleIds);
+          const archive = archiveMetadata(delta.store);
           return json(response, 200, formatLiveBody(request, {
             mode: 'live', delta: true, baseRevision: sinceParam, revision: String(delta.through),
+            ...(archive ? { archive } : {}),
             locations: locationsFor(delta.store), status: status(delta.store)
           }, report));
         }
@@ -374,19 +400,20 @@ export async function createRadarServer({
       const currentRevision = store.cursor ?? store.eventsApplied;
       const revision = String(currentRevision);
       const scope = store.liveSnapshot === 'current' ? {currentOnly:true} : {};
+      const archive = archiveMetadata(store);
       if (sinceParam === revision) {
-        return json(response, 200, { unchanged: true, revision, ...scope, status: status() });
+        return json(response, 200, { unchanged: true, revision, ...scope, ...(archive ? { archive } : {}), status: status() });
       }
       const locations = locationsFor(store);
       if (wantsDelta && Number.isSafeInteger(sinceSeq) && sinceSeq >= 0 && sinceSeq < currentRevision) {
         const report = store.report(allowedGoogleIds, { since: sinceSeq });
         return json(response, 200, formatLiveBody(request, {
-          mode: 'live', delta: true, baseRevision: sinceParam, revision, locations, status: status()
+          mode: 'live', delta: true, baseRevision: sinceParam, revision, ...(archive ? { archive } : {}), locations, status: status()
         }, report));
       }
       const report = store.report(allowedGoogleIds);
       return json(response, 200, formatLiveBody(request, {
-        mode: 'live', revision, ...scope, locations, status: status()
+        mode: 'live', revision, ...scope, ...(archive ? { archive } : {}), locations, status: status()
       }, report));
     }
     if (pathname.startsWith('/api/')) return json(response, 404, { error: 'Unknown API endpoint.' });

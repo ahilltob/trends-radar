@@ -162,7 +162,7 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     return {outletId:outlet.id, latestPublishedAt:latest?.publishedAt, latestHeadline:latest};
   });
   const rowLimits = new Map();
-  let pickedDay, pickedOutlet = '', pickedId, pickedTopic;
+  let pickedDay, pickedOutlet = '', pickedId, pickedTopic, userPickedDay = false;
   let boardKey, boardReport, boardIndex, boardStatus, boardOutletOptions;
   let trackKey, trackReport, trackIndex, trackTimes = noTimes, selectedMarker, markerRows = [];
   let lastTrackTime = -Infinity, markerNodes = [];
@@ -187,7 +187,7 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     }
     if (mode === 'sample') {
       rec.report ??= { ...SAMPLE_NEWS, status:sampleStatus, date:day, headlines:SAMPLE_NEWS.headlines.filter(h=>dayOf(h.publishedAt || h.firstSeenAt)===day) };
-    } else if (!rec.busy && Date.now()-rec.checked >= freshness) {
+    } else if (!rec.busy && (!rec.report || rec.error || (!ctx.data.archive?.frozen && Date.now()-rec.checked >= freshness))) {
       rec.busy = true;
       rec.checked = Date.now();
       readApi('/api/news?date='+encodeURIComponent(day)).then(data => {
@@ -325,8 +325,11 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     const key=[pickedDay,pickedOutlet,pickedId,pickedTopic,pages].join('|');
     if (boardReport===report && boardIndex===ctx.index && boardStatus===status && boardKey===key) return;
     boardReport=report; boardIndex=ctx.index; boardStatus=status;
+    const archiveMaxDay = ctx.data.mode==='live' ? (ctx.data.archive?.endDay || (ctx.data.archive?.end ? dayOf(ctx.data.archive.end) : null)) : null;
+    const archiveMinDay = ctx.data.mode==='live' ? (ctx.data.archive?.startDay || null) : null;
     $('news-date').value=pickedDay;
-    $('news-date').max=ctx.data.mode==='sample'?sampleDate:dayOf(Date.now());
+    $('news-date').max=ctx.data.mode==='sample'?sampleDate:(archiveMaxDay || dayOf(Date.now()));
+    if (archiveMinDay) $('news-date').min=archiveMinDay; else $('news-date').removeAttribute('min');
     const labels = report?.outlets || [];
     const options=countries.map(([country,label])=>{
       const outlets=labels.filter(o=>o.country===country);
@@ -456,14 +459,14 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
   }
 
   $('news-date').onchange=e=>{
-    if (!e.target.value || e.target.value>e.target.max) {e.target.value=pickedDay; return;}
-    pickedDay=e.target.value; pickedId=null; pickedTopic=null; rowLimits.clear(); board();
+    if (!e.target.value || e.target.value>e.target.max || (e.target.min && e.target.value<e.target.min)) {e.target.value=pickedDay; return;}
+    userPickedDay=true; pickedDay=e.target.value; pickedId=null; pickedTopic=null; rowLimits.clear(); board();
   };
   $('news-outlet').onchange=e=>{pickedOutlet=e.target.value; pickedId=null; pickedTopic=null; rowLimits.clear(); board();};
   $('news-view').onclick=e=>{
     const latest=e.target.closest('[data-latest-outlet]');
     if (latest) {
-      pickedDay=latest.dataset.latestDay; pickedOutlet=latest.dataset.latestOutlet;
+      userPickedDay=true; pickedDay=latest.dataset.latestDay; pickedOutlet=latest.dataset.latestOutlet;
       pickedId=latest.dataset.latestId || null; pickedTopic=null; rowLimits.clear(); board();
       $('news-date').focus({preventScroll:true});
       return;
@@ -513,13 +516,23 @@ export function mountNews({ readApi, onReplay, onSeek, onOpen, onLoad }) {
     const open=e.target.closest('[data-open-headline]');
     if (!open) return;
     const h=ctx.pinnedHeadline?.id===open.dataset.openHeadline?ctx.pinnedHeadline:markerRows.find(h=>h.id===open.dataset.openHeadline);
-    if (h) { pickedDay=dayOf(h.publishedAt || h.firstSeenAt);pickedId=h.id;pickedTopic=ctx.topicId;pickedOutlet='';rowLimits.clear();onOpen(); }
+    if (h) { userPickedDay=true; pickedDay=dayOf(h.publishedAt || h.firstSeenAt);pickedId=h.id;pickedTopic=ctx.topicId;pickedOutlet='';rowLimits.clear();onOpen(); }
   };
+  function defaultLiveDay(data) {
+    return data?.archive?.defaultNewsDay || data?.archive?.endDay ||
+      (data?.archive?.end ? dayOf(data.archive.end) : dayOf(Date.now()));
+  }
   function update(next) {
+    const archiveDay = next.data.mode === 'live' && next.data.archive ? defaultLiveDay(next.data) : null;
     if (ctx?.data.mode!==next.data.mode) {
-      pickedDay=next.data.mode==='sample'?sampleDate:dayOf(Date.now());
+      userPickedDay=false;
+      pickedDay=next.data.mode==='sample'?sampleDate:defaultLiveDay(next.data);
       pickedId=undefined;pickedTopic=undefined;pickedOutlet='';rowLimits.clear();
       boardKey=trackKey=null;selectedMarker=null;
+    } else if (!userPickedDay && archiveDay && pickedDay !== archiveDay) {
+      pickedDay=archiveDay;
+      pickedId=undefined;pickedTopic=undefined;rowLimits.clear();
+      boardKey=null;
     }
     ctx=next;
     if (ctx.view==='news') board();

@@ -18,7 +18,8 @@ export async function sendXPosts(request, response, {env, readXPosts}) {
   }
   try {
     const params = new URL(request.url,'http://localhost').searchParams;
-    const savedOnly = params.get('savedOnly') === '1', asOf = params.get('asOf');
+    const archiveMode = env.RADAR_DEMO_ARCHIVE?.trim().toLowerCase() === 'true';
+    const savedOnly = archiveMode || params.get('savedOnly') === '1', asOf = params.get('asOf');
     if (!savedOnly && !asOf && !params.get('topic')?.startsWith('live-')) {
       if (env.X_PAID_COLLECTION_ENABLED?.trim().toLowerCase() !== 'true') return send(503,{error:'Paid X collection is off.'});
       if (!env.X_BEARER_TOKEN?.trim()) return send(503,{error:'The X bearer token is missing.'});

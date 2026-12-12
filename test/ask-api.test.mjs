@@ -102,3 +102,20 @@ test('a blocked live Why question gives the saved rank, time and source and expl
   assert.doesNotMatch(response.result.answer,/These records show timing/);
   assert.match(response.result.notice,/Live research was skipped because the remaining monthly AI allowance/);
 });
+
+test('demo archive mode clamps live Ask lookups to the archive end timestamp', async () => {
+  const archiveStore = new RadarStore();
+  archiveStore.apply({type:'feed', locationId:'CA', source:'google', time:'2026-12-11T12:00:00.000Z',
+    rows:[{title:'First'},{title:'Second'},{title:'Climber'}]});
+  archiveStore.apply({type:'feed', locationId:'CA', source:'google', time:'2026-12-12T07:55:00.000Z',
+    rows:[{title:'Climber'},{title:'First'},{title:'Second'}]});
+  const body = {question:'What is rising in Canada?', context:{mode:'live', source:'google', placeId:'CA'}};
+  const response = await ask(body, {
+    store: archiveStore,
+    env: { RADAR_DEMO_ARCHIVE: 'true', RADAR_DEMO_ARCHIVE_END: '2026-12-12T07:55:01.894Z' },
+    reserve: async () => ({reserved:false, reason:'disabled'})
+  });
+  assert.equal(response.status, 200);
+  assert.match(response.result.answer, /Climber/);
+  assert.ok(response.result.sources.some(source => source.title.includes('Climber')));
+});

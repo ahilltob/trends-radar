@@ -350,3 +350,43 @@ test('scheduled Google collection uses the shared demo catalog and no other metr
     assert.equal(status.skippedLocations,0);
   } finally { await app.close(); }
 });
+
+test('demo archive mode exposes archive metadata, reports archived status, and blocks paid X post fetches', async t => {
+  const store = await journal(t);
+  const xClient = { fetchPosts: () => assert.fail('archive mode must not call paid X search') };
+  const archiveEnv = {
+    RADAR_DEMO_ARCHIVE: 'true',
+    RADAR_DEMO_ARCHIVE_LABEL: 'Dec 5–12, 2026',
+    RADAR_DEMO_ARCHIVE_START: '2026-12-05T08:58:23.033Z',
+    RADAR_DEMO_ARCHIVE_END: '2026-12-12T07:55:01.894Z',
+    RADAR_DEMO_ARCHIVE_START_DAY: '2026-12-04',
+    RADAR_DEMO_ARCHIVE_END_DAY: '2026-12-12',
+    RADAR_DEMO_ARCHIVE_NEWS_DAY: '2026-12-11',
+    X_PAID_COLLECTION_ENABLED: 'false'
+  };
+  const app = await start(store, archiveEnv, xClient, [GOOGLE_LOCATIONS[0]]);
+  t.after(app.close);
+  await store.record({ type: 'directory', time: timestamp, includesCountries: true, locations: [city], complete: true });
+  await store.record({ type: 'feed', source: 'google', locationId: GOOGLE_LOCATIONS[0].id, time: timestamp, rows: [{ title: firstStory }] });
+  await store.record({ type: 'feed', source: 'x', locationId: city.id, time: timestamp, rows: [{ title: firstStory }] });
+  const live = (await app.get('/api/live')).body;
+  assert.equal(live.archive.frozen, true);
+  assert.equal(live.archive.label, 'Dec 5–12, 2026');
+  assert.equal(live.archive.defaultNewsDay, '2026-12-11');
+  assert.equal(live.status.google.state, 'archived');
+  assert.equal(live.status.x.state, 'archived');
+  const status = (await app.get('/api/status')).body;
+  assert.equal(status.archive.frozen, true);
+  assert.equal(status.google.state, 'archived');
+  assert.equal(status.x.state, 'archived');
+  const posts = await app.get(postUrl(firstStory) + '&placeId=' + encodeURIComponent(city.id) + '&observedAt=' + encodeURIComponent(timestamp));
+  assert.equal(posts.status, 200);
+  assert.deepEqual(posts.body.posts, []);
+  assert.equal(posts.body.cached, false);
+
+  store.externalScheduler = true;
+  store.refresh = async () => {};
+  const cloudStatus = (await app.get('/api/status')).body;
+  assert.equal(cloudStatus.google.state, 'archived');
+  assert.equal(cloudStatus.x.state, 'archived');
+});

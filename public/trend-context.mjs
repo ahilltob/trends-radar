@@ -4,11 +4,12 @@ export function xRankingPlace(place, countryPlace) {
   return place;
 }
 
-export function trendContext({mode, source, topic, place, postPlace, country, asOf, latestFeeds, rank}) {
+export function trendContext({mode, source, topic, place, postPlace, country, asOf, latestFeeds, rank, savedOnly}) {
   const context = {
     mode, source, topicId:topic?.id || null, topicTitle:topic?.title || null,
     placeId:place?.id || null, placeName:place?.name || null, country:place?.country || country || null,
-    asOf:new Date(asOf).toISOString()
+    asOf:new Date(asOf).toISOString(),
+    ...(savedOnly ? {savedOnly:true} : {})
   };
   if (source !== 'x' || !topic) return context;
   if (postPlace && postPlace.id !== place?.id) {
@@ -35,5 +36,6 @@ export function xPostsPath(context) {
   if (context.postPlaceId) query.set('postPlaceId',context.postPlaceId);
   if (context.observedAt) query.set('observedAt',context.observedAt);
   if (context.mode === 'replay') query.set('asOf',context.asOf);
+  if (context.savedOnly) query.set('savedOnly','1');
   return '/api/x/posts?' + query;
 }

@@ -496,7 +496,18 @@ function render() {
   $('mode-button').classList.toggle('live',!isSample());
   $('ask-launch').disabled=state.data===emptyCollectedReport;
   for(const b of document.querySelectorAll('[data-mode]'))b.classList.toggle('chosen',b.dataset.mode===state.data.mode);
-  $('footer-status').textContent=isSample()?'Sample data · Fictional feed snapshots':'Collected data · Saved feed snapshots';
+  const archive = !isSample() && state.data.archive?.frozen ? state.data.archive : null;
+  const archiveBanner = $('archive-notice');
+  if (archiveBanner) {
+    archiveBanner.hidden = !archive;
+    if (archive) {
+      const label = archive.label || 'Dec 5–12, 2026';
+      $('archive-notice-text').textContent =
+        'Demo collected from one week of live feeds (' + label + ') to show how Trends Radar works. Live collection is paused; the Live map shows the final saved snapshots.';
+    }
+  }
+  $('footer-status').textContent=isSample()?'Sample data · Fictional feed snapshots':
+    archive?'Demo archive · Saved snapshots ('+(archive.label || 'Dec 5–12, 2026')+')':'Collected data · Saved feed snapshots';
   if(browsing || headlines){
     document.documentElement.style.setProperty('--accent','#9de3cb');
     document.documentElement.style.setProperty('--accent-rgb','157,227,203');
@@ -536,7 +547,10 @@ function replayTopic(topicId, article=null, {source='both',country='all'}={}) {
 }
 const collectorInstructions='<p>In the project folder, copy <code>.env.example</code> to <code>.env</code>. Set <code>GOOGLE_LIVE_ENABLED=true</code> for Google. To authorize paid X reads, add your server-side <code>X_BEARER_TOKEN</code> and set <code>X_PAID_COLLECTION_ENABLED=true</code>. Restart the server with <code>node server/main.mjs</code>.</p>';
 function showStatusBody(status) {
-  const info=offlineFile?'This edition includes Live and Replay with bundled sample data. Run the local server for collected feeds.':'Each feed records when a topic was first seen.';
+  const info=offlineFile?'This edition includes Live and Replay with bundled sample data. Run the local server for collected feeds.'
+    : status?.archive?.frozen
+      ? 'Live collection is paused for this one-week demo archive (' + (status.archive.label || 'Dec 5–12, 2026') + '). Each feed displays its final saved snapshot.'
+      : 'Each feed records when a topic was first seen.';
   let html='<p>'+info+'</p>';
   for(const [source,name,cadence] of [['google','Google Trends','Every 15 minutes'],['x','X Trends','Hourly']]){
     const detail=status?.[source];
@@ -682,12 +696,16 @@ function watchCollector(version){
       } else {
         if(state.view==='live') liveController?.updateStatus();
         else updateNews();
-        $('footer-status').textContent='Collected data · Saved feed snapshots';
+        const archive = latest.archive?.frozen ? latest.archive : null;
+        $('footer-status').textContent=archive
+          ? 'Demo archive · Saved snapshots ('+(archive.label || 'Dec 5–12, 2026')+')'
+          : 'Collected data · Saved feed snapshots';
       }
+      if (latest.archive?.frozen) clearInterval(liveRefresh);
     }catch(error){if(version===modeVersion)feedNotice.failed(error, state.data.mode, refresh);}
     finally { refreshing=false; }
   };
-  liveRefresh=setInterval(refresh,30000);
+  if (!state.data.archive?.frozen) liveRefresh=setInterval(refresh,30000);
   return refresh;
 }
 async function setMode(mode){
@@ -838,10 +856,12 @@ function selectedTrendContext(topicId, selectedSource) {
   if (source === 'x' && topic && selected) {
     place = replay ? xRankingPlace(selected,locationIndex.get('x-'+country.toLowerCase())) : liveController.selectedRankingPlace(source);
   }
-  const asOf = replay ? state.now : isSample() ? Date.parse(SAMPLE.end) : Date.now();
+  const archiveEnd = !isSample() && state.data.archive?.end ? Date.parse(state.data.archive.end) : NaN;
+  const asOf = replay ? state.now : isSample() ? Date.parse(SAMPLE.end) : (Number.isFinite(archiveEnd) ? archiveEnd : Date.now());
   return trendContext({
     mode:replay ? 'replay' : 'live', source,
-    topic, place, postPlace:selected, country, asOf, latestFeeds:state.data.latestFeeds, rank:replay && rankById.get(place?.id)
+    topic, place, postPlace:selected, country, asOf, latestFeeds:state.data.latestFeeds, rank:replay && rankById.get(place?.id),
+    savedOnly:!isSample() && Boolean(state.data.archive?.frozen)
   });
 }
 function openAsk(topicId, source, question) {
